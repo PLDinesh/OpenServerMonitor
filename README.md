@@ -23,9 +23,24 @@ OpenServerMonitor uses three decoupled .NET 11 runtime components plus a React 1
 - **High-Throughput Ingestion (ADR-003):** Bounded `Channel<MetricBatchEnvelope>` with parallel writers using Npgsql binary `COPY` into PostgreSQL daily range-partitioned tables.
 - **Shared Secret Encryption:** ASP.NET Core Data Protection keys are persisted to PostgreSQL so SMTP passwords and webhook URLs encrypted by `WebApi` are safely decrypted by `Manager`.
 
-## Local Container Quickstart
+## Local Container Quickstart & Full Test Script
 
-Start the full stack (`postgres`, `mailpit`, `manager`, `webapi`, `web`, and a sample `agent`):
+To run all unit tests, build the React UI, start the full Docker Compose stack, and execute live end-to-end smoke tests (auth, group creation, Ed25519 agent registration inside the container, installers endpoint, and `.xlsx` export):
+
+**Windows (PowerShell):**
+```powershell
+.\scripts\test-containers.ps1
+# Optional flags: -SkipUnitTests, -TearDown, -AdminPassword <val>
+```
+
+**Linux / macOS (Bash):**
+```bash
+chmod +x scripts/*.sh
+./scripts/test-containers.sh
+# Optional flags: --skip-unit-tests, --teardown (or set OSM_ADMIN_PASSWORD)
+```
+
+Or start the containers manually (`postgres`, `mailpit`, `manager`, `webapi`, `web`, and a sample `agent`):
 
 ```bash
 docker compose up --build -d
@@ -49,9 +64,40 @@ To reset the admin password later:
 dotnet openservermonitor-webapi.dll --reset-admin-password
 ```
 
-## Local Development
+## Local Development (Debug Mode Scripts & VS Code)
+
+Start the entire local stack in **Debug mode** (PostgreSQL 17, Mailpit, `Manager`, `WebApi`, auto-bootstrapped `admin@localhost`, local Ed25519 agent key registration, `Agent`, and Vite Web UI with hot reload):
+
+**Windows (PowerShell):**
+```powershell
+.\scripts\start-local.ps1
+# Stop all processes (add -StopDocker to also stop PostgreSQL & Mailpit):
+.\scripts\stop-local.ps1
+```
+
+**Linux / macOS (Bash):**
+```bash
+chmod +x scripts/*.sh
+./scripts/start-local.sh
+# Stop all processes (add --stop-docker to also stop PostgreSQL & Mailpit):
+./scripts/stop-local.sh
+```
+
+- **Web UI (Vite):** http://localhost:5173
+- **WebApi:** http://localhost:5200/health
+- **Manager:** http://localhost:5100/health
+- **Mailpit:** http://localhost:8025
+- **Default Dev Admin:** `admin@localhost` / `LocalDevAdmin123!` (override with `-AdminPassword` or `OSM_ADMIN_PASSWORD`; only applied on initial DB seed and never overwrites an existing admin password)
+- **Local Logs / Keys / SQLite Buffer:** `.local-run/` (gitignored)
+
+### Debugging in VS Code
+Preconfigured [.vscode/launch.json](.vscode/launch.json) and [.vscode/tasks.json](.vscode/tasks.json) are included:
+- **Attach to running scripts:** Run `scripts/start-local.*`, then in VS Code pick **`Attach: .NET Process`** to debug `openservermonitor-manager`, `openservermonitor-webapi`, or `openservermonitor-agent`.
+- **Direct F5 debugging:** Stop running services (`scripts/stop-local.*`), keep PostgreSQL running, and press **F5** with **`Full Stack: Manager + WebApi + Agent`**.
+- **Web UI debugging:** Run task `dev: web-ui` and launch **`Debug: Web UI (Chrome)`** or **`Debug: Web UI (Edge)`**.
 
 ```bash
+# Manual commands:
 # 1. Start PostgreSQL & Mailpit
 docker compose -f docker-compose.dev.yml up -d
 

@@ -47,6 +47,7 @@ services:
     environment:
       ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=openservermonitor;Username=osm;Password=${POSTGRES_PASSWORD:-osm_dev_password}
       OSM_JWT_SIGNING_KEY: ${OSM_JWT_SIGNING_KEY:-ChangeThisToARandom32PlusCharacterSecretInProduction!}
+      OSM_INITIAL_ADMIN_PASSWORD: ${OSM_INITIAL_ADMIN_PASSWORD:-}
       Installers__Directory: /app/installers
       Urls: http://0.0.0.0:5200
     ports:

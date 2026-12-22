@@ -1,0 +1,78 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug: Manager (.NET)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: dotnet-debug",
+      "program": "${workspaceFolder}/src/OpenServerMonitor.Manager/bin/Debug/net11.0/openservermonitor-manager.dll",
+      "cwd": "${workspaceFolder}/src/OpenServerMonitor.Manager",
+      "stopAtEntry": false,
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "Urls": "http://localhost:5100"
+      }
+    },
+    {
+      "name": "Debug: WebApi (.NET)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: dotnet-debug",
+      "program": "${workspaceFolder}/src/OpenServerMonitor.WebApi/bin/Debug/net11.0/openservermonitor-webapi.dll",
+      "cwd": "${workspaceFolder}/src/OpenServerMonitor.WebApi",
+      "stopAtEntry": false,
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "OSM_INITIAL_ADMIN_PASSWORD": "LocalDevAdmin123!",
+        "Urls": "http://localhost:5200"
+      }
+    },
+    {
+      "name": "Debug: Agent (.NET)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: dotnet-debug",
+      "program": "${workspaceFolder}/src/OpenServerMonitor.Agent/bin/Debug/net11.0/openservermonitor-agent.dll",
+      "cwd": "${workspaceFolder}/src/OpenServerMonitor.Agent",
+      "stopAtEntry": false,
+      "env": {
+        "DOTNET_ENVIRONMENT": "Development",
+        "Agent__ManagerUrl": "http://localhost:5100",
+        "Agent__DataDirectory": "${workspaceFolder}/.local-run/agent-data",
+        "Agent__CollectionIntervalSeconds": "5",
+        "Agent__PushIntervalSeconds": "5"
+      }
+    },
+    {
+      "name": "Attach: .NET Process",
+      "type": "coreclr",
+      "request": "attach"
+    },
+    {
+      "name": "Debug: Web UI (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/src/OpenServerMonitor.Web/src"
+    },
+    {
+      "name": "Debug: Web UI (Edge)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/src/OpenServerMonitor.Web/src"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Full Stack: Manager + WebApi + Agent",
+      "configurations": [
+        "Debug: Manager (.NET)",
+        "Debug: WebApi (.NET)",
+        "Debug: Agent (.NET)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

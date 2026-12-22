@@ -84,9 +84,15 @@ public static class AdminSeeder
                 return;
         }
 
-        var password = string.IsNullOrWhiteSpace(explicitPassword)
-            ? PasswordGenerator.GenerateSecureRandom(20)
-            : explicitPassword;
+        var envInitialPassword = !forceReset
+            ? Environment.GetEnvironmentVariable("OSM_INITIAL_ADMIN_PASSWORD")
+            : null;
+        var password = !string.IsNullOrWhiteSpace(explicitPassword)
+            ? explicitPassword
+            : !string.IsNullOrWhiteSpace(envInitialPassword)
+                ? envInitialPassword
+                : PasswordGenerator.GenerateSecureRandom(20);
+        var usedEnvPassword = string.IsNullOrWhiteSpace(explicitPassword) && !string.IsNullOrWhiteSpace(envInitialPassword);
 
         if (existing is null)
         {
@@ -104,7 +110,14 @@ public static class AdminSeeder
 
             logger.LogWarning("============================================================");
             logger.LogWarning("Initial Admin account created: {Email}", existing.Email);
-            logger.LogWarning("Generated Password (shown ONCE): {Password}", password);
+            if (usedEnvPassword)
+            {
+                logger.LogWarning("Password initialized from OSM_INITIAL_ADMIN_PASSWORD.");
+            }
+            else
+            {
+                logger.LogWarning("Generated Password (shown ONCE): {Password}", password);
+            }
             logger.LogWarning("Change this password immediately after signing in.");
             logger.LogWarning("============================================================");
         }
