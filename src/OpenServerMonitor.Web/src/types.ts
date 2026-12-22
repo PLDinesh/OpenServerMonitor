@@ -149,6 +149,42 @@ export interface AlertPayload {
   occurredAtUtc: string;
 }
 
+export interface ManagedUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  isActive: boolean;
+  lastLoginAtUtc?: string | null;
+  createdAtUtc: string;
+}
+
+export interface PendingInvite {
+  id: string;
+  email: string;
+  role: UserRole;
+  expiresAtUtc: string;
+  createdAtUtc: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  userEmail: string;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  details?: string | null;
+  occurredAtUtc: string;
+}
+
+export interface InstallerFile {
+  name: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  updatedAtUtc: string;
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

@@ -246,6 +246,32 @@ groupsApi.MapDelete("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db,
 // ===== Servers / Agents Endpoints =====
 var serversApi = app.MapGroup("/api/v1/servers").RequireAuthorization(Constants.PolicyReadOnly);
 
+serversApi.MapGet("/", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var list = await db.Agents.AsNoTracking()
+        .Include(x => x.Group)
+        .OrderBy(x => x.DisplayName)
+        .ToListAsync(ct);
+
+    return Results.Ok(list.Select(a => new
+    {
+        a.Id, a.Hostname, a.DisplayName,
+        osType = a.OsType.ToString(), a.OsVersion, a.Architecture, a.AgentVersion,
+        status = a.Status.ToString(), a.LastSeenUtc,
+        a.GroupId, groupName = a.Group?.Name,
+        a.CollectionIntervalSeconds, a.ConfigVersion,
+        excludedDisks = ParseList(a.ExcludedDisksJson),
+        a.AwsInstanceId, a.AwsRegion, a.AwsInstanceType,
+        isAws = !string.IsNullOrWhiteSpace(a.AwsInstanceId),
+        a.CpuAlertThreshold, a.MemoryAlertThreshold, a.DiskAlertThreshold,
+        hasGoogleChatWebhook = !string.IsNullOrWhiteSpace(a.GoogleChatWebhookEncrypted),
+        hasTeamsWebhook = !string.IsNullOrWhiteSpace(a.TeamsWebhookEncrypted),
+        a.EmailAlertsEnabled, a.EmailRecipients,
+        a.PublicKey, hasPendingKey = !string.IsNullOrWhiteSpace(a.PendingPublicKey),
+        a.KeyRotatedAtUtc, a.IsActive, a.CreatedAtUtc
+    }));
+});
+
 serversApi.MapGet("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
     var a = await db.Agents.AsNoTracking().Include(x => x.Group).FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -542,6 +568,41 @@ adminApi.MapPut("/users/{id:guid}/role", async (Guid id, UpdateRoleRequest req, 
     return Results.Ok(new { user.Id, user.Email, role = user.Role.ToString() });
 });
 
+adminApi.MapPut("/users/{id:guid}/status", async (Guid id, UpdateUserStatusRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var currentUserId = GetUserId(principal);
+    if (currentUserId == id && !req.IsActive)
+        return Results.BadRequest(new { error = "You cannot deactivate your own account." });
+
+    var user = await db.AppUsers.FirstOrDefaultAsync(u => u.Id == id, ct);
+    if (user is null) return Results.NotFound();
+
+    user.IsActive = req.IsActive;
+    await WriteAuditAsync(db, principal, req.IsActive ? "ActivateUser" : "DeactivateUser", "AppUser", id.ToString(), user.Email, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { user.Id, user.Email, user.IsActive });
+});
+
+adminApi.MapGet("/invites", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var invites = await db.UserInvites.AsNoTracking()
+        .Where(i => i.AcceptedAtUtc == null)
+        .OrderByDescending(i => i.CreatedAtUtc)
+        .Select(i => new { i.Id, i.Email, role = i.Role.ToString(), i.ExpiresAtUtc, i.CreatedAtUtc })
+        .ToListAsync(ct);
+    return Results.Ok(invites);
+});
+
+adminApi.MapDelete("/invites/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var invite = await db.UserInvites.FirstOrDefaultAsync(i => i.Id == id, ct);
+    if (invite is null) return Results.NotFound();
+    db.UserInvites.Remove(invite);
+    await WriteAuditAsync(db, principal, "RevokeInvite", "UserInvite", id.ToString(), invite.Email, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.NoContent();
+});
+
 adminApi.MapGet("/audit-logs", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
     var logs = await db.AuditLogs.AsNoTracking()
@@ -660,3 +721,4 @@ sealed record UpdateSmtpRequest(string Host, int Port, bool UseTls, string? User
 sealed record TestSmtpRequest(string ToAddress);
 sealed record InviteUserRequest(string Email, string Role);
 sealed record UpdateRoleRequest(string Role);
+sealed record UpdateUserStatusRequest(bool IsActive);

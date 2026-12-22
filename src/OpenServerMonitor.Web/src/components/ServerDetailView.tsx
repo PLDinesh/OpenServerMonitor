@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
 import {
@@ -21,9 +21,10 @@ interface ServerDetailViewProps {
   rangeMinutes: number;
   userRole: UserRole;
   darkMode: boolean;
+  onManageServer?: (id: string) => void;
 }
 
-export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode }: ServerDetailViewProps) {
+export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, onManageServer }: ServerDetailViewProps) {
   const [tab, setTab] = useState<TabKey>('cpu');
   const [detail, setDetail] = useState<ServerDetail | null>(null);
   const [cpu, setCpu] = useState<CpuMetric[]>([]);
@@ -147,7 +148,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode }:
             {detail?.hostname} · {detail?.osType} {detail?.osVersion} · {detail?.architecture}
           </p>
         </div>
-        <div className="flex gap-4 font-mono-metric text-xs">
+        <div className="flex items-center gap-4 font-mono-metric text-xs">
           <div>
             <span className="text-slate-500 dark:text-slate-400">CPU </span>
             <span className="font-semibold text-sky-400">{latestCpu ? `${latestCpu.totalPercent.toFixed(1)}%` : '—'}</span>
@@ -156,6 +157,14 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode }:
             <span className="text-slate-500 dark:text-slate-400">RAM </span>
             <span className="font-semibold text-indigo-400">{latestMem ? `${latestMem.usedPercent.toFixed(1)}%` : '—'}</span>
           </div>
+          {canEdit && onManageServer && (
+            <button
+              onClick={() => onManageServer(serverId)}
+              className="font-sans inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Settings2 className="h-3.5 w-3.5" /> Configure
+            </button>
+          )}
         </div>
       </div>
 
