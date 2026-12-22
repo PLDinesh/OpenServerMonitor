@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenServerMonitor Agent Manager & Ingestion Service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=openservermonitor
+Group=openservermonitor
+ExecStart=/usr/local/bin/openservermonitor-manager
+WorkingDirectory=/var/lib/openservermonitor-manager
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

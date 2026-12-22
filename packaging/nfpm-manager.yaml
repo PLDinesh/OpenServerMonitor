@@ -1,0 +1,18 @@
+name: "openservermonitor-manager"
+arch: "${ARCH}"
+platform: "linux"
+version: "${VERSION}"
+maintainer: "OpenServerMonitor Contributors"
+description: "High-throughput ingestion and alerting manager for OpenServerMonitor"
+license: "Apache-2.0"
+contents:
+  - src: ./publish/manager-${RID}/openservermonitor-manager
+    dst: /usr/local/bin/openservermonitor-manager
+    file_info:
+      mode: 0755
+  - src: ./packaging/systemd/openservermonitor-manager.service
+    dst: /etc/systemd/system/openservermonitor-manager.service
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh

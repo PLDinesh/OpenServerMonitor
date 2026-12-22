@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: osm-dev-postgres
+    environment:
+      POSTGRES_DB: openservermonitor
+      POSTGRES_USER: osm
+      POSTGRES_PASSWORD: osm_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata18_dev:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U osm -d openservermonitor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: osm-dev-mailpit
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
+
+volumes:
+  pgdata18_dev:

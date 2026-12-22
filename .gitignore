@@ -55,3 +55,24 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+# Node / Web UI
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# SQLite local agent buffer
+*.db
+*.db-wal
+*.db-shm
+
+# Local environment / secrets
+.env.*
+!.env.example
+keys/
+*.key
+installers/
+.local-run/
+
+

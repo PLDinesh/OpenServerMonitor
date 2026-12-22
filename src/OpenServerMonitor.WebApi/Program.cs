@@ -1,0 +1,837 @@
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using MimeKit;
+using OpenServerMonitor.Data;
+using OpenServerMonitor.Data.Entities;
+using OpenServerMonitor.Shared;
+using OpenServerMonitor.Shared.Crypto;
+using OpenServerMonitor.Shared.Models;
+using OpenServerMonitor.WebApi.Services;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddWindowsService(o => o.ServiceName = "OpenServerMonitor WebApi");
+builder.Services.AddSystemd();
+
+var connStr = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? "Host=localhost;Port=5432;Database=openservermonitor;Username=osm;Password=osm_dev_password";
+var readOnlyConnStr = builder.Configuration.GetConnectionString("ReadOnly") ?? connStr;
+
+builder.Services.AddDbContext<OpenServerMonitorDbContext>(options =>
+    options.UseNpgsql(connStr));
+
+builder.Services.AddDataProtection()
+    .SetApplicationName(Constants.ApplicationName)
+    .PersistKeysToDbContext<OpenServerMonitorDbContext>();
+
+var jwtOpts = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
+if (string.IsNullOrWhiteSpace(jwtOpts.SigningKey) || jwtOpts.SigningKey.Length < 32)
+{
+    jwtOpts.SigningKey = Environment.GetEnvironmentVariable("OSM_JWT_SIGNING_KEY")
+        ?? "OpenServerMonitor-Dev-Only-Change-In-Production-Key-2026!";
+}
+builder.Services.AddSingleton(jwtOpts);
+builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddScoped<IPasswordHasher<AppUser>, PasswordHasher<AppUser>>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = jwtOpts.Issuer,
+            ValidAudience = jwtOpts.Audience,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOpts.SigningKey))
+        };
+        // Support SignalR WebSocket access_token query string
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                var path = context.HttpContext.Request.Path;
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/notifications"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(Constants.PolicyReadOnly, p => p.RequireRole(Constants.RoleReadOnly, Constants.RolePowerUser, Constants.RoleAdmin))
+    .AddPolicy(Constants.PolicyPowerUser, p => p.RequireRole(Constants.RolePowerUser, Constants.RoleAdmin))
+    .AddPolicy(Constants.PolicyAdmin, p => p.RequireRole(Constants.RoleAdmin));
+
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.AllowAnyHeader()
+              .AllowAnyMethod()
+              .SetIsOriginAllowed(_ => true)
+              .AllowCredentials();
+    });
+});
+
+builder.Services.AddSignalR();
+builder.Services.AddHostedService<PostgresAlertListenerWorker>();
+
+var app = builder.Build();
+
+// Ensure schema & handle CLI --reset-admin-password
+var resetAdmin = args.Any(a => string.Equals(a, "--reset-admin-password", StringComparison.OrdinalIgnoreCase));
+var explicitPassword = GetArgValue(args, "--password");
+
+await InitializeAndSeedAsync(app.Services, resetAdmin, explicitPassword, app.Logger);
+if (resetAdmin)
+    return 0;
+
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+
+// Health check
+app.MapGet("/health", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var ok = await db.Database.CanConnectAsync(ct);
+    return Results.Json(new { status = ok ? "healthy" : "unhealthy" },
+        statusCode: ok ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+});
+
+// SignalR Hub
+app.MapHub<NotificationsHub>("/hubs/notifications");
+
+// ===== Auth Endpoints =====
+var authGroup = app.MapGroup("/api/v1/auth");
+
+authGroup.MapPost("/login", async (LoginRequest req, OpenServerMonitorDbContext db, IPasswordHasher<AppUser> hasher, JwtTokenService jwt, CancellationToken ct) =>
+{
+    var email = req.Email.Trim().ToLowerInvariant();
+    var user = await db.AppUsers.FirstOrDefaultAsync(u => u.Email.ToLower() == email && u.IsActive, ct);
+    if (user is null)
+        return Results.Unauthorized();
+
+    var verify = hasher.VerifyHashedPassword(user, user.PasswordHash, req.Password);
+    if (verify == PasswordVerificationResult.Failed)
+        return Results.Unauthorized();
+
+    user.LastLoginAtUtc = DateTime.UtcNow;
+    await db.SaveChangesAsync(ct);
+
+    return Results.Ok(new
+    {
+        token = jwt.CreateToken(user),
+        user = new { user.Id, user.Email, user.DisplayName, role = user.Role.ToString() }
+    });
+});
+
+authGroup.MapGet("/me", async (ClaimsPrincipal principal, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var uid = GetUserId(principal);
+    if (uid is null) return Results.Unauthorized();
+    var user = await db.AppUsers.AsNoTracking().FirstOrDefaultAsync(u => u.Id == uid.Value, ct);
+    if (user is null) return Results.Unauthorized();
+    return Results.Ok(new { user.Id, user.Email, user.DisplayName, role = user.Role.ToString() });
+}).RequireAuthorization();
+
+authGroup.MapPost("/accept-invite", async (AcceptInviteRequest req, OpenServerMonitorDbContext db, IPasswordHasher<AppUser> hasher, CancellationToken ct) =>
+{
+    var tokenHash = PasswordGenerator.HashToken(req.Token.Trim());
+    var invite = await db.UserInvites.FirstOrDefaultAsync(i => i.TokenHash == tokenHash && i.AcceptedAtUtc == null, ct);
+    if (invite is null || invite.ExpiresAtUtc < DateTime.UtcNow)
+        return Results.BadRequest(new { error = "Invalid or expired invite token." });
+
+    var user = new AppUser
+    {
+        Email = invite.Email,
+        DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? invite.Email : req.DisplayName.Trim(),
+        Role = invite.Role,
+        IsActive = true
+    };
+    user.PasswordHash = hasher.HashPassword(user, req.Password);
+    invite.AcceptedAtUtc = DateTime.UtcNow;
+
+    db.AppUsers.Add(user);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { message = "Account created. You can now sign in." });
+});
+
+authGroup.MapPost("/change-password", async (ChangePasswordRequest req, ClaimsPrincipal principal, OpenServerMonitorDbContext db, IPasswordHasher<AppUser> hasher, CancellationToken ct) =>
+{
+    var uid = GetUserId(principal);
+    if (uid is null) return Results.Unauthorized();
+    var user = await db.AppUsers.FirstOrDefaultAsync(u => u.Id == uid.Value, ct);
+    if (user is null) return Results.Unauthorized();
+
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, req.CurrentPassword) == PasswordVerificationResult.Failed)
+        return Results.BadRequest(new { error = "Current password is incorrect." });
+
+    user.PasswordHash = hasher.HashPassword(user, req.NewPassword);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { message = "Password updated." });
+}).RequireAuthorization();
+
+// ===== Groups Endpoints =====
+var groupsApi = app.MapGroup("/api/v1/groups").RequireAuthorization(Constants.PolicyReadOnly);
+
+groupsApi.MapGet("/", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var groups = await db.ServerGroups.AsNoTracking().OrderBy(g => g.Name).ToListAsync(ct);
+    var agents = await db.Agents.AsNoTracking().OrderBy(a => a.DisplayName).ToListAsync(ct);
+
+    var grouped = groups.Select(g => new
+    {
+        g.Id,
+        g.Name,
+        g.Description,
+        g.Tag,
+        servers = agents.Where(a => a.GroupId == g.Id).Select(MapAgentSummary)
+    }).ToList();
+
+    var ungrouped = agents.Where(a => a.GroupId == null).Select(MapAgentSummary).ToList();
+
+    return Results.Ok(new { groups = grouped, ungrouped });
+});
+
+groupsApi.MapPost("/", async (UpsertGroupRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var group = new ServerGroup
+    {
+        Name = req.Name.Trim(),
+        Description = req.Description?.Trim(),
+        Tag = req.Tag?.Trim()
+    };
+    db.ServerGroups.Add(group);
+    await WriteAuditAsync(db, principal, "CreateGroup", "ServerGroup", group.Id.ToString(), group.Name, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Created($"/api/v1/groups/{group.Id}", group);
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+groupsApi.MapPut("/{id:guid}", async (Guid id, UpsertGroupRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var group = await db.ServerGroups.FirstOrDefaultAsync(g => g.Id == id, ct);
+    if (group is null) return Results.NotFound();
+    group.Name = req.Name.Trim();
+    group.Description = req.Description?.Trim();
+    group.Tag = req.Tag?.Trim();
+    await WriteAuditAsync(db, principal, "UpdateGroup", "ServerGroup", id.ToString(), group.Name, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(group);
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+groupsApi.MapDelete("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var group = await db.ServerGroups.FirstOrDefaultAsync(g => g.Id == id, ct);
+    if (group is null) return Results.NotFound();
+    db.ServerGroups.Remove(group);
+    await WriteAuditAsync(db, principal, "DeleteGroup", "ServerGroup", id.ToString(), group.Name, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.NoContent();
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+// ===== Servers / Agents Endpoints =====
+var serversApi = app.MapGroup("/api/v1/servers").RequireAuthorization(Constants.PolicyReadOnly);
+
+serversApi.MapGet("/", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var list = await db.Agents.AsNoTracking()
+        .Include(x => x.Group)
+        .OrderBy(x => x.DisplayName)
+        .ToListAsync(ct);
+
+    return Results.Ok(list.Select(a => new
+    {
+        a.Id, a.Hostname, a.DisplayName,
+        osType = a.OsType.ToString(), a.OsVersion, a.Architecture, a.AgentVersion,
+        status = a.Status.ToString(), a.LastSeenUtc,
+        a.GroupId, groupName = a.Group?.Name,
+        a.CollectionIntervalSeconds, a.ConfigVersion,
+        excludedDisks = ParseList(a.ExcludedDisksJson),
+        a.LogCollectionEnabled, minLogLevel = a.MinLogLevel.ToString(),
+        logChannels = ParseList(a.LogChannelsJson),
+        a.AwsInstanceId, a.AwsRegion, a.AwsInstanceType,
+        isAws = !string.IsNullOrWhiteSpace(a.AwsInstanceId),
+        a.CpuAlertThreshold, a.MemoryAlertThreshold, a.DiskAlertThreshold,
+        hasGoogleChatWebhook = !string.IsNullOrWhiteSpace(a.GoogleChatWebhookEncrypted),
+        hasTeamsWebhook = !string.IsNullOrWhiteSpace(a.TeamsWebhookEncrypted),
+        a.EmailAlertsEnabled, a.EmailRecipients,
+        a.PublicKey, hasPendingKey = !string.IsNullOrWhiteSpace(a.PendingPublicKey),
+        a.KeyRotatedAtUtc, a.IsActive, a.CreatedAtUtc
+    }));
+});
+
+serversApi.MapGet("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var a = await db.Agents.AsNoTracking().Include(x => x.Group).FirstOrDefaultAsync(x => x.Id == id, ct);
+    if (a is null) return Results.NotFound();
+    return Results.Ok(new
+    {
+        a.Id, a.Hostname, a.DisplayName,
+        osType = a.OsType.ToString(), a.OsVersion, a.Architecture, a.AgentVersion,
+        status = a.Status.ToString(), a.LastSeenUtc,
+        a.GroupId, groupName = a.Group?.Name,
+        a.CollectionIntervalSeconds, a.ConfigVersion,
+        excludedDisks = ParseList(a.ExcludedDisksJson),
+        a.LogCollectionEnabled, minLogLevel = a.MinLogLevel.ToString(),
+        logChannels = ParseList(a.LogChannelsJson),
+        a.AwsInstanceId, a.AwsRegion, a.AwsInstanceType,
+        a.CpuAlertThreshold, a.MemoryAlertThreshold, a.DiskAlertThreshold,
+        hasGoogleChatWebhook = !string.IsNullOrWhiteSpace(a.GoogleChatWebhookEncrypted),
+        hasTeamsWebhook = !string.IsNullOrWhiteSpace(a.TeamsWebhookEncrypted),
+        a.EmailAlertsEnabled, a.EmailRecipients,
+        a.PublicKey, hasPendingKey = !string.IsNullOrWhiteSpace(a.PendingPublicKey),
+        a.KeyRotatedAtUtc, a.IsActive, a.CreatedAtUtc
+    });
+});
+
+serversApi.MapPost("/", async (RegisterServerRequest req, OpenServerMonitorDbContext db, IDataProtectionProvider dp, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    if (!Ed25519KeyHelper.IsValidPublicKey(req.PublicKey))
+        return Results.BadRequest(new { error = "Invalid Ed25519 Base64 public key." });
+
+    var protector = dp.CreateProtector("OpenServerMonitor.Secrets");
+    var agent = new Agent
+    {
+        Hostname = req.Hostname.Trim(),
+        DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? req.Hostname.Trim() : req.DisplayName.Trim(),
+        PublicKey = req.PublicKey.Trim(),
+        GroupId = req.GroupId,
+        CollectionIntervalSeconds = Math.Max(5, req.CollectionIntervalSeconds ?? Constants.DefaultCollectionIntervalSeconds),
+        ExcludedDisksJson = JsonSerializer.Serialize(req.ExcludedDisks ?? []),
+        CpuAlertThreshold = req.CpuAlertThreshold ?? Constants.DefaultCpuAlertThreshold,
+        MemoryAlertThreshold = req.MemoryAlertThreshold ?? Constants.DefaultMemoryAlertThreshold,
+        DiskAlertThreshold = req.DiskAlertThreshold ?? Constants.DefaultDiskAlertThreshold,
+        GoogleChatWebhookEncrypted = string.IsNullOrWhiteSpace(req.GoogleChatWebhook) ? null : protector.Protect(req.GoogleChatWebhook.Trim()),
+        TeamsWebhookEncrypted = string.IsNullOrWhiteSpace(req.TeamsWebhook) ? null : protector.Protect(req.TeamsWebhook.Trim()),
+        EmailAlertsEnabled = req.EmailAlertsEnabled,
+        EmailRecipients = req.EmailRecipients?.Trim()
+    };
+
+    db.Agents.Add(agent);
+    await WriteAuditAsync(db, principal, "RegisterAgent", "Agent", agent.Id.ToString(), agent.Hostname, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Created($"/api/v1/servers/{agent.Id}", MapAgentSummary(agent));
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+serversApi.MapPut("/{id:guid}", async (Guid id, UpdateServerRequest req, OpenServerMonitorDbContext db, IDataProtectionProvider dp, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var agent = await db.Agents.FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var protector = dp.CreateProtector("OpenServerMonitor.Secrets");
+    if (!string.IsNullOrWhiteSpace(req.DisplayName)) agent.DisplayName = req.DisplayName.Trim();
+    if (req.GroupId.HasValue || req.ClearGroup) agent.GroupId = req.ClearGroup ? null : req.GroupId;
+    if (req.CollectionIntervalSeconds.HasValue) agent.CollectionIntervalSeconds = Math.Max(5, req.CollectionIntervalSeconds.Value);
+    if (req.ExcludedDisks is not null) agent.ExcludedDisksJson = JsonSerializer.Serialize(req.ExcludedDisks);
+    if (req.CpuAlertThreshold.HasValue) agent.CpuAlertThreshold = req.CpuAlertThreshold.Value;
+    if (req.MemoryAlertThreshold.HasValue) agent.MemoryAlertThreshold = req.MemoryAlertThreshold.Value;
+    if (req.DiskAlertThreshold.HasValue) agent.DiskAlertThreshold = req.DiskAlertThreshold.Value;
+    if (req.GoogleChatWebhook is not null)
+        agent.GoogleChatWebhookEncrypted = string.IsNullOrWhiteSpace(req.GoogleChatWebhook) ? null : protector.Protect(req.GoogleChatWebhook.Trim());
+    if (req.TeamsWebhook is not null)
+        agent.TeamsWebhookEncrypted = string.IsNullOrWhiteSpace(req.TeamsWebhook) ? null : protector.Protect(req.TeamsWebhook.Trim());
+    if (req.EmailAlertsEnabled.HasValue) agent.EmailAlertsEnabled = req.EmailAlertsEnabled.Value;
+    if (req.EmailRecipients is not null) agent.EmailRecipients = req.EmailRecipients.Trim();
+    if (req.LogCollectionEnabled.HasValue) agent.LogCollectionEnabled = req.LogCollectionEnabled.Value;
+    if (!string.IsNullOrWhiteSpace(req.MinLogLevel) && Enum.TryParse<SystemLogLevel>(req.MinLogLevel, true, out var minLvl))
+        agent.MinLogLevel = minLvl;
+    if (req.LogChannels is not null) agent.LogChannelsJson = JsonSerializer.Serialize(req.LogChannels);
+
+    agent.ConfigVersion++;
+    await WriteAuditAsync(db, principal, "UpdateAgent", "Agent", id.ToString(), agent.DisplayName, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(MapAgentSummary(agent));
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+serversApi.MapPost("/{id:guid}/rotate-key", async (Guid id, RotateKeyRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    if (!Ed25519KeyHelper.IsValidPublicKey(req.NewPublicKey))
+        return Results.BadRequest(new { error = "Invalid Ed25519 Base64 public key." });
+
+    var agent = await db.Agents.FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    agent.PendingPublicKey = req.NewPublicKey.Trim();
+    await WriteAuditAsync(db, principal, "RotateAgentKey", "Agent", id.ToString(), agent.DisplayName, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { message = "Pending public key staged for zero-downtime rotation." });
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+serversApi.MapDelete("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var agent = await db.Agents.FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+    db.Agents.Remove(agent);
+    await WriteAuditAsync(db, principal, "DeleteAgent", "Agent", id.ToString(), agent.DisplayName, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.NoContent();
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+// ===== Metrics Query Endpoints =====
+serversApi.MapGet("/{id:guid}/metrics/{type}", async (Guid id, string type, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-1)).ToUniversalTime();
+
+    return type.ToLowerInvariant() switch
+    {
+        "cpu" => Results.Ok(await db.CpuMetrics.AsNoTracking()
+            .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+            .OrderBy(m => m.RecordedAtUtc)
+            .Take(1000)
+            .ToListAsync(ct)),
+        "memory" => Results.Ok(await db.MemoryMetrics.AsNoTracking()
+            .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+            .OrderBy(m => m.RecordedAtUtc)
+            .Take(1000)
+            .ToListAsync(ct)),
+        "disks" => Results.Ok(await db.DiskMetrics.AsNoTracking()
+            .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+            .OrderByDescending(m => m.RecordedAtUtc)
+            .Take(500)
+            .ToListAsync(ct)),
+        "network" => Results.Ok(await db.NetworkMetrics.AsNoTracking()
+            .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+            .OrderBy(m => m.RecordedAtUtc)
+            .Take(1000)
+            .ToListAsync(ct)),
+        "processes" => Results.Ok(await GetLatestProcessesAsync(db, id, fromUtc, toUtc, ct)),
+        "sessions" => Results.Ok(await GetLatestSessionsAsync(db, id, fromUtc, toUtc, ct)),
+        _ => Results.BadRequest(new { error = $"Unknown metric type '{type}'." })
+    };
+});
+
+// ===== System Logs (Windows Event Log / Linux journald) Query & Filtered Excel Export =====
+serversApi.MapGet("/{id:guid}/metrics/logs", async (
+    Guid id,
+    DateTime? from,
+    DateTime? to,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    int? limit,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-24)).ToUniversalTime();
+    var maxRows = Math.Clamp(limit ?? 200, 1, 1000);
+
+    var rows = await QuerySystemLogsAsync(db, id, fromUtc, toUtc, level, channel, source, q, maxRows, ct);
+    return Results.Ok(rows.Select(l => new
+    {
+        l.Id,
+        l.RecordedAtUtc,
+        l.Channel,
+        l.Source,
+        l.EventId,
+        level = l.Level switch
+        {
+            1 => "Critical",
+            2 => "Error",
+            3 => "Warning",
+            _ => "Information"
+        },
+        levelCode = l.Level,
+        l.Message
+    }));
+});
+
+serversApi.MapGet("/{id:guid}/metrics/logs/export", async (
+    Guid id,
+    DateTime? from,
+    DateTime? to,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-24)).ToUniversalTime();
+    var rows = await QuerySystemLogsAsync(db, id, fromUtc, toUtc, level, channel, source, q, 5000, ct);
+
+    var bytes = ExcelExportService.BuildSystemLogsWorkbook(agent, fromUtc, toUtc, rows);
+    var fileName = $"{agent.Hostname}-system-logs-{fromUtc:yyyyMMdd}-{toUtc:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+});
+
+// ===== Excel (.xlsx) Export =====
+serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-24)).ToUniversalTime();
+
+    var cpu = await db.CpuMetrics.AsNoTracking().Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc).OrderBy(m => m.RecordedAtUtc).Take(5000).ToListAsync(ct);
+    var mem = await db.MemoryMetrics.AsNoTracking().Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc).OrderBy(m => m.RecordedAtUtc).Take(5000).ToListAsync(ct);
+    var disks = await db.DiskMetrics.AsNoTracking().Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc).OrderBy(m => m.RecordedAtUtc).Take(5000).ToListAsync(ct);
+    var net = await db.NetworkMetrics.AsNoTracking().Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc).OrderBy(m => m.RecordedAtUtc).Take(5000).ToListAsync(ct);
+    var procs = await GetLatestProcessesAsync(db, id, fromUtc, toUtc, ct);
+    var sess = await GetLatestSessionsAsync(db, id, fromUtc, toUtc, ct);
+
+    var bytes = ExcelExportService.BuildServerReportWorkbook(agent, fromUtc, toUtc, cpu, mem, disks, net, procs, sess);
+    var fileName = $"{agent.Hostname}-{fromUtc:yyyyMMdd}-{toUtc:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+});
+
+// ===== Installers Endpoints =====
+var installersDir = builder.Configuration["Installers:Directory"] ?? Path.Combine(AppContext.BaseDirectory, "installers");
+var installersApi = app.MapGroup("/api/v1/installers").RequireAuthorization(Constants.PolicyReadOnly);
+
+installersApi.MapGet("/", () =>
+{
+    if (!Directory.Exists(installersDir))
+        return Results.Ok(new { directory = installersDir, files = Array.Empty<object>() });
+
+    var files = Directory.EnumerateFiles(installersDir)
+        .Select(path => new FileInfo(path))
+        .OrderBy(fi => fi.Name)
+        .Select(fi => new
+        {
+            name = fi.Name,
+            sizeBytes = fi.Length,
+            sha256 = InstallerCatalogHelper.ComputeSha256Hex(fi.FullName),
+            downloadUrl = $"/api/v1/installers/{Uri.EscapeDataString(fi.Name)}",
+            updatedAtUtc = fi.LastWriteTimeUtc
+        })
+        .ToList();
+
+    return Results.Ok(new { directory = installersDir, files });
+});
+
+installersApi.MapGet("/{fileName}", (string fileName) =>
+{
+    if (!InstallerCatalogHelper.IsSafeFileName(fileName))
+        return Results.BadRequest(new { error = "Invalid installer filename." });
+
+    var fullPath = Path.Combine(installersDir, fileName);
+    if (!File.Exists(fullPath))
+        return Results.NotFound();
+
+    return Results.File(fullPath, "application/octet-stream", fileName);
+});
+
+// ===== Admin Endpoints =====
+var adminApi = app.MapGroup("/api/v1/admin").RequireAuthorization(Constants.PolicyAdmin);
+
+adminApi.MapGet("/smtp", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var smtp = await db.SmtpConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
+    if (smtp is null) return Results.Ok(new { configured = false });
+    return Results.Ok(new
+    {
+        configured = true,
+        smtp.Host, smtp.Port, smtp.UseTls, smtp.Username,
+        hasPassword = !string.IsNullOrWhiteSpace(smtp.PasswordEncrypted),
+        smtp.FromAddress, smtp.FromName, smtp.UpdatedAtUtc
+    });
+});
+
+adminApi.MapPut("/smtp", async (UpdateSmtpRequest req, OpenServerMonitorDbContext db, IDataProtectionProvider dp, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var protector = dp.CreateProtector("OpenServerMonitor.Secrets");
+    var smtp = await db.SmtpConfigurations.FirstOrDefaultAsync(ct);
+    if (smtp is null)
+    {
+        smtp = new SmtpConfiguration { Id = 1 };
+        db.SmtpConfigurations.Add(smtp);
+    }
+
+    smtp.Host = req.Host.Trim();
+    smtp.Port = req.Port;
+    smtp.UseTls = req.UseTls;
+    smtp.Username = req.Username?.Trim();
+    if (!string.IsNullOrWhiteSpace(req.Password))
+        smtp.PasswordEncrypted = protector.Protect(req.Password);
+    smtp.FromAddress = req.FromAddress.Trim();
+    smtp.FromName = string.IsNullOrWhiteSpace(req.FromName) ? "OpenServerMonitor" : req.FromName.Trim();
+    smtp.UpdatedAtUtc = DateTime.UtcNow;
+
+    await WriteAuditAsync(db, principal, "UpdateSmtp", "SmtpConfiguration", "1", smtp.Host, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { message = "SMTP configuration saved." });
+});
+
+adminApi.MapPost("/smtp/test", async (TestSmtpRequest req, OpenServerMonitorDbContext db, IDataProtectionProvider dp, CancellationToken ct) =>
+{
+    var smtp = await db.SmtpConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
+    if (smtp is null || string.IsNullOrWhiteSpace(smtp.Host))
+        return Results.BadRequest(new { error = "SMTP is not configured yet." });
+
+    var protector = dp.CreateProtector("OpenServerMonitor.Secrets");
+    var msg = new MimeMessage();
+    msg.From.Add(new MailboxAddress(smtp.FromName, smtp.FromAddress));
+    msg.To.Add(MailboxAddress.Parse(req.ToAddress.Trim()));
+    msg.Subject = "[OpenServerMonitor] SMTP Test Email";
+    msg.Body = new TextPart("plain") { Text = $"SMTP test email succeeded at {DateTime.UtcNow:u}." };
+
+    using var client = new SmtpClient();
+    await client.ConnectAsync(smtp.Host, smtp.Port, smtp.UseTls ? SecureSocketOptions.StartTls : SecureSocketOptions.Auto, ct);
+    if (!string.IsNullOrWhiteSpace(smtp.Username) && !string.IsNullOrWhiteSpace(smtp.PasswordEncrypted))
+    {
+        await client.AuthenticateAsync(smtp.Username, protector.Unprotect(smtp.PasswordEncrypted), ct);
+    }
+    await client.SendAsync(msg, ct);
+    await client.DisconnectAsync(true, ct);
+    return Results.Ok(new { message = $"Test email sent to {req.ToAddress}." });
+});
+
+adminApi.MapGet("/users", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var users = await db.AppUsers.AsNoTracking()
+        .OrderBy(u => u.Email)
+        .Select(u => new { u.Id, u.Email, u.DisplayName, role = u.Role.ToString(), u.IsActive, u.LastLoginAtUtc, u.CreatedAtUtc })
+        .ToListAsync(ct);
+    return Results.Ok(users);
+});
+
+adminApi.MapPost("/users/invite", async (InviteUserRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var rawToken = PasswordGenerator.GenerateSecureRandom(32);
+    var invite = new UserInvite
+    {
+        Email = req.Email.Trim().ToLowerInvariant(),
+        Role = Enum.TryParse<UserRole>(req.Role, true, out var r) ? r : UserRole.ReadOnly,
+        TokenHash = PasswordGenerator.HashToken(rawToken),
+        ExpiresAtUtc = DateTime.UtcNow.AddDays(3),
+        InvitedByUserId = GetUserId(principal) ?? Guid.Empty
+    };
+    db.UserInvites.Add(invite);
+    await WriteAuditAsync(db, principal, "InviteUser", "UserInvite", invite.Id.ToString(), invite.Email, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { invite.Id, invite.Email, role = invite.Role.ToString(), token = rawToken, invite.ExpiresAtUtc });
+});
+
+adminApi.MapPut("/users/{id:guid}/role", async (Guid id, UpdateRoleRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var user = await db.AppUsers.FirstOrDefaultAsync(u => u.Id == id, ct);
+    if (user is null) return Results.NotFound();
+    if (!Enum.TryParse<UserRole>(req.Role, true, out var role))
+        return Results.BadRequest(new { error = "Invalid role." });
+    user.Role = role;
+    await WriteAuditAsync(db, principal, "UpdateUserRole", "AppUser", id.ToString(), $"{user.Email} -> {role}", ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { user.Id, user.Email, role = user.Role.ToString() });
+});
+
+adminApi.MapPut("/users/{id:guid}/status", async (Guid id, UpdateUserStatusRequest req, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var currentUserId = GetUserId(principal);
+    if (currentUserId == id && !req.IsActive)
+        return Results.BadRequest(new { error = "You cannot deactivate your own account." });
+
+    var user = await db.AppUsers.FirstOrDefaultAsync(u => u.Id == id, ct);
+    if (user is null) return Results.NotFound();
+
+    user.IsActive = req.IsActive;
+    await WriteAuditAsync(db, principal, req.IsActive ? "ActivateUser" : "DeactivateUser", "AppUser", id.ToString(), user.Email, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { user.Id, user.Email, user.IsActive });
+});
+
+adminApi.MapGet("/invites", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var invites = await db.UserInvites.AsNoTracking()
+        .Where(i => i.AcceptedAtUtc == null)
+        .OrderByDescending(i => i.CreatedAtUtc)
+        .Select(i => new { i.Id, i.Email, role = i.Role.ToString(), i.ExpiresAtUtc, i.CreatedAtUtc })
+        .ToListAsync(ct);
+    return Results.Ok(invites);
+});
+
+adminApi.MapDelete("/invites/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, ClaimsPrincipal principal, CancellationToken ct) =>
+{
+    var invite = await db.UserInvites.FirstOrDefaultAsync(i => i.Id == id, ct);
+    if (invite is null) return Results.NotFound();
+    db.UserInvites.Remove(invite);
+    await WriteAuditAsync(db, principal, "RevokeInvite", "UserInvite", id.ToString(), invite.Email, ct);
+    await db.SaveChangesAsync(ct);
+    return Results.NoContent();
+});
+
+adminApi.MapGet("/audit-logs", async (OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var logs = await db.AuditLogs.AsNoTracking()
+        .OrderByDescending(l => l.OccurredAtUtc)
+        .Take(200)
+        .ToListAsync(ct);
+    return Results.Ok(logs);
+});
+
+await app.RunAsync();
+return 0;
+
+static object MapAgentSummary(Agent a) => new
+{
+    a.Id, a.Hostname, a.DisplayName,
+    osType = a.OsType.ToString(), a.OsVersion, a.Architecture,
+    status = a.Status.ToString(), a.LastSeenUtc, a.GroupId,
+    isAws = !string.IsNullOrWhiteSpace(a.AwsInstanceId),
+    a.AwsRegion, a.AwsInstanceType
+};
+
+static List<string> ParseList(string? json)
+{
+    if (string.IsNullOrWhiteSpace(json)) return [];
+    try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; }
+    catch { return []; }
+}
+
+static async Task<List<ProcessMetric>> GetLatestProcessesAsync(OpenServerMonitorDbContext db, Guid id, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+{
+    var latestTs = await db.ProcessMetrics.AsNoTracking()
+        .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+        .OrderByDescending(m => m.RecordedAtUtc)
+        .Select(m => (DateTime?)m.RecordedAtUtc)
+        .FirstOrDefaultAsync(ct);
+    if (latestTs is null) return [];
+    return await db.ProcessMetrics.AsNoTracking()
+        .Where(m => m.AgentId == id && m.RecordedAtUtc == latestTs.Value)
+        .OrderByDescending(m => m.CpuPercent)
+        .ThenByDescending(m => m.WorkingSetBytes)
+        .ToListAsync(ct);
+}
+
+static async Task<List<SystemLogEntry>> QuerySystemLogsAsync(
+    OpenServerMonitorDbContext db,
+    Guid agentId,
+    DateTime fromUtc,
+    DateTime toUtc,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    int maxRows,
+    CancellationToken ct)
+{
+    var query = db.SystemLogEntries.AsNoTracking()
+        .Where(l => l.AgentId == agentId && l.RecordedAtUtc >= fromUtc && l.RecordedAtUtc <= toUtc);
+
+    if (!string.IsNullOrWhiteSpace(level) && !string.Equals(level, "All", StringComparison.OrdinalIgnoreCase))
+    {
+        if (Enum.TryParse<SystemLogLevel>(level, true, out var parsedLevel))
+        {
+            var code = (int)parsedLevel;
+            query = query.Where(l => l.Level == code);
+        }
+    }
+
+    if (!string.IsNullOrWhiteSpace(channel))
+    {
+        var ch = channel.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Channel.ToLower().Contains(ch));
+    }
+
+    if (!string.IsNullOrWhiteSpace(source))
+    {
+        var src = source.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Source.ToLower().Contains(src));
+    }
+
+    if (!string.IsNullOrWhiteSpace(q))
+    {
+        var term = q.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Message.ToLower().Contains(term) || l.Source.ToLower().Contains(term));
+    }
+
+    return await query.OrderByDescending(l => l.RecordedAtUtc).Take(maxRows).ToListAsync(ct);
+}
+
+static async Task<List<SessionMetric>> GetLatestSessionsAsync(OpenServerMonitorDbContext db, Guid id, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
+{
+    var latestTs = await db.SessionMetrics.AsNoTracking()
+        .Where(m => m.AgentId == id && m.RecordedAtUtc >= fromUtc && m.RecordedAtUtc <= toUtc)
+        .OrderByDescending(m => m.RecordedAtUtc)
+        .Select(m => (DateTime?)m.RecordedAtUtc)
+        .FirstOrDefaultAsync(ct);
+    if (latestTs is null) return [];
+    return await db.SessionMetrics.AsNoTracking()
+        .Where(m => m.AgentId == id && m.RecordedAtUtc == latestTs.Value)
+        .ToListAsync(ct);
+}
+
+static Guid? GetUserId(ClaimsPrincipal principal)
+{
+    var raw = principal.FindFirstValue("uid") ?? principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    return Guid.TryParse(raw, out var id) ? id : null;
+}
+
+static Task WriteAuditAsync(OpenServerMonitorDbContext db, ClaimsPrincipal principal, string action, string targetType, string targetId, string details, CancellationToken ct)
+{
+    db.AuditLogs.Add(new AuditLog
+    {
+        UserId = GetUserId(principal),
+        UserEmail = principal.FindFirstValue(ClaimTypes.Email) ?? principal.Identity?.Name ?? "unknown",
+        Action = action,
+        TargetType = targetType,
+        TargetId = targetId,
+        Details = details
+    });
+    return Task.CompletedTask;
+}
+
+static string? GetArgValue(string[] arguments, string flag)
+{
+    for (var i = 0; i < arguments.Length - 1; i++)
+    {
+        if (string.Equals(arguments[i], flag, StringComparison.OrdinalIgnoreCase))
+            return arguments[i + 1];
+    }
+    return null;
+}
+
+static async Task InitializeAndSeedAsync(IServiceProvider services, bool resetAdmin, string? explicitPassword, ILogger logger)
+{
+    for (var attempt = 1; attempt <= 10; attempt++)
+    {
+        try
+        {
+            await using var scope = services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OpenServerMonitorDbContext>();
+            var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AppUser>>();
+            await PartitionSqlHelper.EnsureSchemaAndPartitionsAsync(db);
+            await AdminSeeder.SeedOrResetAdminAsync(db, hasher, resetAdmin, explicitPassword, logger);
+            return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "WebApi database init attempt {Attempt}/10 failed; retrying in 2s...", attempt);
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+    }
+}
+
+sealed record LoginRequest(string Email, string Password);
+sealed record AcceptInviteRequest(string Token, string DisplayName, string Password);
+sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+sealed record UpsertGroupRequest(string Name, string? Description, string? Tag);
+sealed record RegisterServerRequest(string Hostname, string? DisplayName, string PublicKey, Guid? GroupId, int? CollectionIntervalSeconds, List<string>? ExcludedDisks, double? CpuAlertThreshold, double? MemoryAlertThreshold, double? DiskAlertThreshold, string? GoogleChatWebhook, string? TeamsWebhook, bool EmailAlertsEnabled, string? EmailRecipients);
+sealed record UpdateServerRequest(string? DisplayName, Guid? GroupId, bool ClearGroup, int? CollectionIntervalSeconds, List<string>? ExcludedDisks, double? CpuAlertThreshold, double? MemoryAlertThreshold, double? DiskAlertThreshold, string? GoogleChatWebhook, string? TeamsWebhook, bool? EmailAlertsEnabled, string? EmailRecipients, bool? LogCollectionEnabled, string? MinLogLevel, List<string>? LogChannels);
+sealed record RotateKeyRequest(string NewPublicKey);
+sealed record UpdateSmtpRequest(string Host, int Port, bool UseTls, string? Username, string? Password, string FromAddress, string? FromName);
+sealed record TestSmtpRequest(string ToAddress);
+sealed record InviteUserRequest(string Email, string Role);
+sealed record UpdateRoleRequest(string Role);
+sealed record UpdateUserStatusRequest(bool IsActive);

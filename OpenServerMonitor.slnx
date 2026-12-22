@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OpenServerMonitor.Shared/OpenServerMonitor.Shared.csproj" />
+    <Project Path="src/OpenServerMonitor.Data/OpenServerMonitor.Data.csproj" />
+    <Project Path="src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj" />
+    <Project Path="src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj" />
+    <Project Path="src/OpenServerMonitor.WebApi/OpenServerMonitor.WebApi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OpenServerMonitor.Shared.Tests/OpenServerMonitor.Shared.Tests.csproj" />
+    <Project Path="tests/OpenServerMonitor.Agent.Tests/OpenServerMonitor.Agent.Tests.csproj" />
+    <Project Path="tests/OpenServerMonitor.Manager.Tests/OpenServerMonitor.Manager.Tests.csproj" />
+    <Project Path="tests/OpenServerMonitor.WebApi.Tests/OpenServerMonitor.WebApi.Tests.csproj" />
+  </Folder>
+</Solution>

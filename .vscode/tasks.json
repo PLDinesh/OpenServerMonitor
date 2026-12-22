@@ -1,0 +1,95 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "dev: start-postgres",
+      "type": "shell",
+      "command": "docker compose -f docker-compose.dev.yml up -d",
+      "problemMatcher": []
+    },
+    {
+      "label": "build: dotnet-debug",
+      "type": "shell",
+      "command": "dotnet build OpenServerMonitor.slnx -c Debug",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "dev: web-ui",
+      "type": "shell",
+      "windows": {
+        "command": "npm.cmd run dev"
+      },
+      "linux": {
+        "command": "npm run dev"
+      },
+      "osx": {
+        "command": "npm run dev"
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/src/OpenServerMonitor.Web"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "VITE",
+          "endsPattern": "Local:.*http://localhost:5173"
+        }
+      }
+    },
+    {
+      "label": "dev: start-local-stack",
+      "type": "shell",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/start-local.ps1"
+      },
+      "linux": {
+        "command": "bash scripts/start-local.sh"
+      },
+      "osx": {
+        "command": "bash scripts/start-local.sh"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: stop-local-stack",
+      "type": "shell",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/stop-local.ps1"
+      },
+      "linux": {
+        "command": "bash scripts/stop-local.sh"
+      },
+      "osx": {
+        "command": "bash scripts/stop-local.sh"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "test: containers-and-e2e",
+      "type": "shell",
+      "windows": {
+        "command": "powershell -ExecutionPolicy Bypass -File scripts/test-containers.ps1"
+      },
+      "linux": {
+        "command": "bash scripts/test-containers.sh"
+      },
+      "osx": {
+        "command": "bash scripts/test-containers.sh"
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

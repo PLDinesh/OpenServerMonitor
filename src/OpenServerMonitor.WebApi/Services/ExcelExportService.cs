@@ -1,0 +1,212 @@
+using ClosedXML.Excel;
+using OpenServerMonitor.Data.Entities;
+
+namespace OpenServerMonitor.WebApi.Services;
+
+public static class ExcelExportService
+{
+    public static byte[] BuildServerReportWorkbook(
+        Agent agent,
+        DateTime fromUtc,
+        DateTime toUtc,
+        IReadOnlyList<CpuMetric> cpu,
+        IReadOnlyList<MemoryMetric> memory,
+        IReadOnlyList<DiskMetric> disks,
+        IReadOnlyList<NetworkMetric> network,
+        IReadOnlyList<ProcessMetric> processes,
+        IReadOnlyList<SessionMetric> sessions)
+    {
+        using var wb = new XLWorkbook();
+
+        // Summary sheet
+        var summary = wb.Worksheets.Add("Summary");
+        summary.Cell(1, 1).Value = "OpenServerMonitor Report";
+        summary.Cell(1, 1).Style.Font.Bold = true;
+        summary.Cell(3, 1).Value = "Display Name"; summary.Cell(3, 2).Value = agent.DisplayName;
+        summary.Cell(4, 1).Value = "Hostname"; summary.Cell(4, 2).Value = agent.Hostname;
+        summary.Cell(5, 1).Value = "OS"; summary.Cell(5, 2).Value = $"{agent.OsType} {agent.OsVersion}";
+        summary.Cell(6, 1).Value = "Architecture"; summary.Cell(6, 2).Value = agent.Architecture ?? "";
+        summary.Cell(7, 1).Value = "Status"; summary.Cell(7, 2).Value = agent.Status.ToString();
+        summary.Cell(8, 1).Value = "From (UTC)"; summary.Cell(8, 2).Value = fromUtc.ToString("u");
+        summary.Cell(9, 1).Value = "To (UTC)"; summary.Cell(9, 2).Value = toUtc.ToString("u");
+        summary.Cell(10, 1).Value = "Last Seen (UTC)"; summary.Cell(10, 2).Value = agent.LastSeenUtc?.ToString("u") ?? "Never";
+        summary.Columns().AdjustToContents();
+
+        // CPU sheet
+        var wsCpu = wb.Worksheets.Add("CPU");
+        WriteHeaders(wsCpu, "RecordedAtUtc", "Total%", "User%", "System%", "IoWait%", "Idle%", "Cores", "Load1m", "Load5m", "Load15m");
+        for (var i = 0; i < cpu.Count; i++)
+        {
+            var r = i + 2;
+            var c = cpu[i];
+            wsCpu.Cell(r, 1).Value = c.RecordedAtUtc.ToString("u");
+            wsCpu.Cell(r, 2).Value = c.TotalPercent;
+            wsCpu.Cell(r, 3).Value = c.UserPercent;
+            wsCpu.Cell(r, 4).Value = c.SystemPercent;
+            wsCpu.Cell(r, 5).Value = c.IoWaitPercent;
+            wsCpu.Cell(r, 6).Value = c.IdlePercent;
+            wsCpu.Cell(r, 7).Value = c.CoreCount;
+            wsCpu.Cell(r, 8).Value = c.LoadAverage1m ?? 0;
+            wsCpu.Cell(r, 9).Value = c.LoadAverage5m ?? 0;
+            wsCpu.Cell(r, 10).Value = c.LoadAverage15m ?? 0;
+        }
+        wsCpu.Columns().AdjustToContents();
+
+        // Memory sheet
+        var wsMem = wb.Worksheets.Add("Memory");
+        WriteHeaders(wsMem, "RecordedAtUtc", "Used%", "TotalBytes", "UsedBytes", "AvailableBytes", "CachedBytes", "SwapTotalBytes", "SwapUsedBytes", "SwapUsed%");
+        for (var i = 0; i < memory.Count; i++)
+        {
+            var r = i + 2;
+            var m = memory[i];
+            wsMem.Cell(r, 1).Value = m.RecordedAtUtc.ToString("u");
+            wsMem.Cell(r, 2).Value = m.UsedPercent;
+            wsMem.Cell(r, 3).Value = m.TotalBytes;
+            wsMem.Cell(r, 4).Value = m.UsedBytes;
+            wsMem.Cell(r, 5).Value = m.AvailableBytes;
+            wsMem.Cell(r, 6).Value = m.CachedBytes;
+            wsMem.Cell(r, 7).Value = m.SwapTotalBytes;
+            wsMem.Cell(r, 8).Value = m.SwapUsedBytes;
+            wsMem.Cell(r, 9).Value = m.SwapUsedPercent;
+        }
+        wsMem.Columns().AdjustToContents();
+
+        // Disks sheet
+        var wsDisk = wb.Worksheets.Add("Disks");
+        WriteHeaders(wsDisk, "RecordedAtUtc", "MountPoint", "Filesystem", "Used%", "TotalBytes", "UsedBytes", "FreeBytes", "ReadIOPS", "WriteIOPS");
+        for (var i = 0; i < disks.Count; i++)
+        {
+            var r = i + 2;
+            var d = disks[i];
+            wsDisk.Cell(r, 1).Value = d.RecordedAtUtc.ToString("u");
+            wsDisk.Cell(r, 2).Value = d.MountPoint;
+            wsDisk.Cell(r, 3).Value = d.Filesystem;
+            wsDisk.Cell(r, 4).Value = d.UsedPercent;
+            wsDisk.Cell(r, 5).Value = d.TotalBytes;
+            wsDisk.Cell(r, 6).Value = d.UsedBytes;
+            wsDisk.Cell(r, 7).Value = d.FreeBytes;
+            wsDisk.Cell(r, 8).Value = d.ReadIops;
+            wsDisk.Cell(r, 9).Value = d.WriteIops;
+        }
+        wsDisk.Columns().AdjustToContents();
+
+        // Network sheet
+        var wsNet = wb.Worksheets.Add("Network");
+        WriteHeaders(wsNet, "RecordedAtUtc", "Interface", "Status", "IPv4", "MAC", "SpeedMbps", "RxBytes/s", "TxBytes/s", "RxErrors", "TxErrors", "RxDrops", "TxDrops");
+        for (var i = 0; i < network.Count; i++)
+        {
+            var r = i + 2;
+            var n = network[i];
+            wsNet.Cell(r, 1).Value = n.RecordedAtUtc.ToString("u");
+            wsNet.Cell(r, 2).Value = n.InterfaceName;
+            wsNet.Cell(r, 3).Value = n.Status;
+            wsNet.Cell(r, 4).Value = n.Ipv4Addresses;
+            wsNet.Cell(r, 5).Value = n.MacAddress;
+            wsNet.Cell(r, 6).Value = n.LinkSpeedMbps;
+            wsNet.Cell(r, 7).Value = n.RxBytesPerSec;
+            wsNet.Cell(r, 8).Value = n.TxBytesPerSec;
+            wsNet.Cell(r, 9).Value = n.RxErrors;
+            wsNet.Cell(r, 10).Value = n.TxErrors;
+            wsNet.Cell(r, 11).Value = n.RxDrops;
+            wsNet.Cell(r, 12).Value = n.TxDrops;
+        }
+        wsNet.Columns().AdjustToContents();
+
+        // Processes sheet
+        var wsProc = wb.Worksheets.Add("Processes");
+        WriteHeaders(wsProc, "RecordedAtUtc", "PID", "Name", "User", "State", "CPU%", "WorkingSetBytes", "PrivateBytes", "Threads");
+        for (var i = 0; i < processes.Count; i++)
+        {
+            var r = i + 2;
+            var p = processes[i];
+            wsProc.Cell(r, 1).Value = p.RecordedAtUtc.ToString("u");
+            wsProc.Cell(r, 2).Value = p.Pid;
+            wsProc.Cell(r, 3).Value = p.Name;
+            wsProc.Cell(r, 4).Value = p.Username;
+            wsProc.Cell(r, 5).Value = p.State;
+            wsProc.Cell(r, 6).Value = p.CpuPercent;
+            wsProc.Cell(r, 7).Value = p.WorkingSetBytes;
+            wsProc.Cell(r, 8).Value = p.PrivateBytes;
+            wsProc.Cell(r, 9).Value = p.ThreadCount;
+        }
+        wsProc.Columns().AdjustToContents();
+
+        // Sessions sheet
+        var wsSess = wb.Worksheets.Add("Sessions");
+        WriteHeaders(wsSess, "RecordedAtUtc", "SessionId", "Username", "Type", "ClientHost", "State");
+        for (var i = 0; i < sessions.Count; i++)
+        {
+            var r = i + 2;
+            var s = sessions[i];
+            wsSess.Cell(r, 1).Value = s.RecordedAtUtc.ToString("u");
+            wsSess.Cell(r, 2).Value = s.SessionId;
+            wsSess.Cell(r, 3).Value = s.Username;
+            wsSess.Cell(r, 4).Value = s.SessionType;
+            wsSess.Cell(r, 5).Value = s.ClientHost;
+            wsSess.Cell(r, 6).Value = s.State;
+        }
+        wsSess.Columns().AdjustToContents();
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    public static byte[] BuildSystemLogsWorkbook(
+        Agent agent,
+        DateTime fromUtc,
+        DateTime toUtc,
+        IReadOnlyList<SystemLogEntry> logs)
+    {
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add("SystemLogs");
+        ws.Cell(1, 1).Value = $"System Logs — {agent.DisplayName} ({agent.Hostname})";
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(2, 1).Value = $"Window (UTC): {fromUtc:u} to {toUtc:u} | Count: {logs.Count}";
+
+        var headers = new[] { "RecordedAtUtc", "Level", "Channel", "Source", "EventId", "Message" };
+        for (var i = 0; i < headers.Length; i++)
+        {
+            var cell = ws.Cell(4, i + 1);
+            cell.Value = headers[i];
+            cell.Style.Font.Bold = true;
+        }
+
+        for (var i = 0; i < logs.Count; i++)
+        {
+            var r = i + 5;
+            var l = logs[i];
+            var levelLabel = l.Level switch
+            {
+                1 => "Critical",
+                2 => "Error",
+                3 => "Warning",
+                _ => "Information"
+            };
+            ws.Cell(r, 1).Value = l.RecordedAtUtc.ToString("u");
+            ws.Cell(r, 2).Value = levelLabel;
+            ws.Cell(r, 3).Value = l.Channel;
+            ws.Cell(r, 4).Value = l.Source;
+            ws.Cell(r, 5).Value = l.EventId;
+            ws.Cell(r, 6).Value = l.Message;
+        }
+
+        ws.Columns(1, 5).AdjustToContents();
+        ws.Column(6).Width = 90;
+        ws.Column(6).Style.Alignment.WrapText = true;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    private static void WriteHeaders(IXLWorksheet sheet, params string[] headers)
+    {
+        for (var i = 0; i < headers.Length; i++)
+        {
+            var cell = sheet.Cell(1, i + 1);
+            cell.Value = headers[i];
+            cell.Style.Font.Bold = true;
+        }
+    }
+}
