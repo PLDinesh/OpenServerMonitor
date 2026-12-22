@@ -28,6 +28,14 @@ if (Test-Path $PidsDir) {
     Write-Host "No PID files found in $PidsDir." -ForegroundColor DarkGray
 }
 
+# Also clean up any lingering local OpenServerMonitor processes not tracked by PID files
+foreach ($procName in @("openservermonitor-manager", "openservermonitor-webapi", "openservermonitor-agent")) {
+    Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Host "Stopping lingering $procName (PID $($_.Id))..." -ForegroundColor Yellow
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($StopDocker) {
     Write-Host "Stopping docker-compose.dev.yml services..." -ForegroundColor Yellow
     Push-Location $RepoRoot

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AllCommunityModule, ModuleRegistry, themeQuartz, colorSchemeDarkBlue, colorSchemeLight, type ColDef } from 'ag-grid-community';
 import { AgGridReact } from 'ag-grid-react';
-import { Download, RefreshCw, Search, X } from 'lucide-react';
+import { Download, RefreshCw, Search, WrapText, X } from 'lucide-react';
 import { apiFetch, getToken } from '../api';
 import type { SystemLogEntry } from '../types';
 
@@ -23,6 +23,7 @@ export function SystemLogsTab({ serverId, rangeMinutes, darkMode }: SystemLogsTa
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<SystemLogEntry | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [wrapText, setWrapText] = useState(false);
 
   const buildQueryString = useCallback(() => {
     const to = new Date();
@@ -83,17 +84,18 @@ export function SystemLogsTab({ serverId, rangeMinutes, darkMode }: SystemLogsTa
       {
         field: 'recordedAtUtc',
         headerName: 'Timestamp',
-        width: 175,
+        width: 195,
         filter: true,
         valueFormatter: (p) => (p.value ? new Date(p.value).toLocaleString() : ''),
       },
       {
         field: 'level',
         headerName: 'Level',
-        width: 115,
+        width: 112,
         filter: true,
         cellRenderer: (p: { value: string }) => {
           const v = p.value;
+          const label = v === 'Information' ? 'Info' : v;
           const cls =
             v === 'Critical'
               ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
@@ -102,22 +104,33 @@ export function SystemLogsTab({ serverId, rangeMinutes, darkMode }: SystemLogsTa
                 : v === 'Warning'
                   ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                   : 'bg-sky-500/20 text-sky-400 border-sky-500/40';
-          return <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${cls}`}>{v}</span>;
+          return (
+            <div className="flex items-center h-full">
+              <span className={`inline-flex items-center justify-center w-[74px] h-5 leading-none rounded-full border text-[11px] font-medium ${cls}`}>
+                {label}
+              </span>
+            </div>
+          );
         },
       },
       { field: 'channel', headerName: 'Channel', width: 120, filter: true },
       { field: 'source', headerName: 'Source / Unit', width: 190, filter: true },
-      { field: 'eventId', headerName: 'Event ID', width: 95, filter: 'agNumberColumnFilter' },
+      { field: 'eventId', headerName: 'Event ID', width: 105, filter: 'agNumberColumnFilter' },
       {
         field: 'message',
         headerName: 'Message',
         flex: 1,
-        minWidth: 260,
+        minWidth: 280,
         filter: true,
         tooltipField: 'message',
+        wrapText,
+        autoHeight: wrapText,
+        cellStyle: wrapText
+          ? { whiteSpace: 'pre-wrap', lineHeight: '1.45', paddingTop: '8px', paddingBottom: '8px', wordBreak: 'break-word' }
+          : undefined,
       },
     ],
-    []
+    [wrapText]
   );
 
   const defaultColDef = useMemo<ColDef>(
@@ -171,6 +184,17 @@ export function SystemLogsTab({ serverId, rangeMinutes, darkMode }: SystemLogsTa
         <div className="flex items-center gap-2">
           <span className="font-mono-metric text-[11px] text-slate-500">{rows.length} entries</span>
           <button
+            onClick={() => setWrapText((w) => !w)}
+            title="Wrap long log messages inside grid rows"
+            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs transition ${
+              wrapText
+                ? 'border-indigo-500 bg-indigo-500/15 text-indigo-400 font-medium'
+                : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <WrapText className="h-3.5 w-3.5" /> Wrap Text
+          </button>
+          <button
             onClick={loadLogs}
             disabled={loading}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
@@ -190,6 +214,7 @@ export function SystemLogsTab({ serverId, rangeMinutes, darkMode }: SystemLogsTa
       {/* AG Grid Community Table */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden" style={{ height: 460 }}>
         <AgGridReact<SystemLogEntry>
+          key={wrapText ? 'wrap' : 'nowrap'}
           theme={gridTheme}
           rowData={rows}
           columnDefs={columnDefs}

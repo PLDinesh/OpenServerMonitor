@@ -9,7 +9,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - pgdata_dev:/var/lib/postgresql
+      - pgdata18_dev:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U osm -d openservermonitor"]
       interval: 5s
@@ -24,4 +24,4 @@ services:
       - "8025:8025"   # Web UI
 
 volumes:
-  pgdata_dev:
+  pgdata18_dev:

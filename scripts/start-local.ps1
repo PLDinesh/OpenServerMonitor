@@ -50,6 +50,10 @@ function Save-Pid([string]$Name, [int]$ProcessId) {
     Set-Content -Path (Join-Path $PidsDir "$Name.pid") -Value $ProcessId -Encoding ascii
 }
 
+# 0. Stop any previously running local services so rebuilds never hit locked DLLs
+Write-Step "Stopping any previously running local services"
+& (Join-Path $PSScriptRoot "stop-local.ps1")
+
 # 1. Start PostgreSQL & Mailpit
 if (-not $SkipDocker) {
     Write-Step "Starting PostgreSQL 18 and Mailpit (docker-compose.dev.yml)"

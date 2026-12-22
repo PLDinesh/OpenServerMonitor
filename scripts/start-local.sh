@@ -39,6 +39,10 @@ wait_http() {
   exit 1
 }
 
+# 0. Stop any previously running local services so rebuilds never hit locked files
+step "Stopping any previously running local services"
+bash "$REPO_ROOT/scripts/stop-local.sh"
+
 # 1. Start PostgreSQL & Mailpit
 if [[ "$SKIP_DOCKER" -eq 0 ]]; then
   step "Starting PostgreSQL 18 and Mailpit (docker-compose.dev.yml)"

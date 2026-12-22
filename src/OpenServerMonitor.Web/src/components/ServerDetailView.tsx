@@ -17,6 +17,34 @@ import {
 
 type TabKey = 'cpu' | 'memory' | 'processes' | 'sessions' | 'disks' | 'network' | 'logs';
 
+const NIC_PALETTE = [
+  '#0ea5e9', // Sky
+  '#10b981', // Emerald
+  '#f59e0b', // Amber
+  '#f43f5e', // Rose
+  '#8b5cf6', // Violet
+  '#06b6d4', // Cyan
+  '#84cc16', // Lime
+  '#d946ef', // Fuchsia
+  '#f97316', // Orange
+  '#14b8a6', // Teal
+  '#6366f1', // Indigo
+  '#ec4899', // Pink
+  '#eab308', // Yellow
+  '#3b82f6', // Blue
+  '#ef4444', // Red
+  '#a855f7', // Purple
+];
+
+function getInterfaceColor(name: string, index: number): string {
+  if (index < NIC_PALETTE.length) return NIC_PALETTE[index];
+  // Deterministic golden-angle fallback beyond 16 interfaces
+  let hash = index;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  const hue = Math.round(((hash + index) * 137.508) % 360);
+  return `hsl(${hue}, 72%, 58%)`;
+}
+
 interface ServerDetailViewProps {
   serverId: string;
   rangeMinutes: number;
@@ -36,6 +64,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
   const [network, setNetwork] = useState<NetworkMetric[]>([]);
   const [procQuery, setProcQuery] = useState('');
   const [procSort, setProcSort] = useState<'cpuPercent' | 'workingSetBytes' | 'privateBytes'>('cpuPercent');
+  const [activeNicsOnly, setActiveNicsOnly] = useState(true);
   const canEdit = userRole === 'PowerUser' || userRole === 'Admin';
 
   useEffect(() => {
@@ -104,6 +133,80 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     }
     return Array.from(map.values());
   }, [disks]);
+
+  const networkModel = useMemo(() => {
+    const byName = new Map<string, NetworkMetric[]>();
+    const tsSet = new Set<string>();
+    const maxTraffic = new Map<string, number>();
+
+    for (const row of network) {
+      tsSet.add(row.recordedAtUtc);
+      let list = byName.get(row.interfaceName);
+      if (!list) {
+        list = [];
+        byName.set(row.interfaceName, list);
+      }
+      list.push(row);
+      const t = row.rxBytesPerSec + row.txBytesPerSec;
+      if (t > (maxTraffic.get(row.interfaceName) ?? 0)) maxTraffic.set(row.interfaceName, t);
+    }
+
+    const timestamps = Array.from(tsSet).sort();
+    const latestAll: NetworkMetric[] = Array.from(byName.values())
+      .map((list) => list[list.length - 1])
+      .sort((a, b) => {
+        const trafficDiff = (maxTraffic.get(b.interfaceName) ?? 0) - (maxTraffic.get(a.interfaceName) ?? 0);
+        if (trafficDiff !== 0) return trafficDiff;
+        const aUp = a.status === 'Up' ? 1 : 0;
+        const bUp = b.status === 'Up' ? 1 : 0;
+        if (bUp !== aUp) return bUp - aUp;
+        return a.interfaceName.localeCompare(b.interfaceName);
+      });
+
+    const colorMap = new Map<string, string>();
+    latestAll.forEach((n, idx) => colorMap.set(n.interfaceName, getInterfaceColor(n.interfaceName, idx)));
+
+    const activeList = latestAll.filter(
+      (n) => n.status === 'Up' || (maxTraffic.get(n.interfaceName) ?? 0) > 0
+    );
+    const visibleInterfaces =
+      activeNicsOnly && activeList.length > 0 ? activeList : latestAll;
+
+    const series = visibleInterfaces.flatMap((nic) => {
+      const color = colorMap.get(nic.interfaceName) ?? '#0ea5e9';
+      const rowsByTs = new Map<string, NetworkMetric>();
+      for (const r of byName.get(nic.interfaceName) ?? []) rowsByTs.set(r.recordedAtUtc, r);
+
+      return [
+        {
+          name: `${nic.interfaceName} Rx`,
+          type: 'line' as const,
+          smooth: true,
+          showSymbol: false,
+          data: timestamps.map((ts) => rowsByTs.get(ts)?.rxBytesPerSec ?? null),
+          lineStyle: { color, width: 2 },
+          itemStyle: { color },
+        },
+        {
+          name: `${nic.interfaceName} Tx`,
+          type: 'line' as const,
+          smooth: true,
+          showSymbol: false,
+          data: timestamps.map((ts) => rowsByTs.get(ts)?.txBytesPerSec ?? null),
+          lineStyle: { color, width: 1.5, type: 'dashed' as const },
+          itemStyle: { color },
+        },
+      ];
+    });
+
+    return {
+      timestamps,
+      visibleInterfaces,
+      totalCount: latestAll.length,
+      colorMap,
+      series,
+    };
+  }, [network, activeNicsOnly]);
 
   const filteredProcs = useMemo(() => {
     const q = procQuery.trim().toLowerCase();
@@ -479,14 +582,38 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
 
       {tab === 'network' && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Showing <span className="font-mono-metric font-semibold text-slate-900 dark:text-slate-100">{networkModel.visibleInterfaces.length}</span> of{' '}
+              <span className="font-mono-metric">{networkModel.totalCount}</span> interfaces
+              <span className="ml-2 text-[11px]">(solid = Rx, dashed = Tx)</span>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={activeNicsOnly}
+                onChange={(e) => setActiveNicsOnly(e.target.checked)}
+              />
+              Active / traffic only
+            </label>
+          </div>
+
           <EChartBox
-            height={220}
+            height={280}
             option={{
-              tooltip: { trigger: 'axis' },
-              grid: { left: 56, right: 16, top: 16, bottom: 28 },
+              tooltip: {
+                trigger: 'axis',
+                valueFormatter: (value) => (typeof value === 'number' ? `${formatBytes(value)}/s` : '—'),
+              },
+              legend: {
+                type: 'scroll',
+                bottom: 0,
+                textStyle: { color: axisColor, fontSize: 10 },
+              },
+              grid: { left: 64, right: 16, top: 16, bottom: 52 },
               xAxis: {
                 type: 'category',
-                data: network.map((n) => new Date(n.recordedAtUtc).toLocaleTimeString()),
+                data: networkModel.timestamps.map((ts) => new Date(ts).toLocaleTimeString()),
                 axisLabel: { color: axisColor, fontSize: 10 },
               },
               yAxis: {
@@ -494,24 +621,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                 axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => `${formatBytes(v)}/s` },
                 splitLine: { lineStyle: { color: gridColor } },
               },
-              series: [
-                {
-                  name: 'Rx B/s',
-                  type: 'line',
-                  smooth: true,
-                  showSymbol: false,
-                  data: network.map((n) => n.rxBytesPerSec),
-                  lineStyle: { color: '#10b981', width: 2 },
-                },
-                {
-                  name: 'Tx B/s',
-                  type: 'line',
-                  smooth: true,
-                  showSymbol: false,
-                  data: network.map((n) => n.txBytesPerSec),
-                  lineStyle: { color: '#0ea5e9', width: 2 },
-                },
-              ],
+              series: networkModel.series,
             }}
           />
           <div className="overflow-x-auto">
@@ -529,18 +639,32 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {network.slice(-10).map((n, i) => (
-                  <tr key={`${n.interfaceName}-${i}`}>
-                    <td className="py-1.5 pr-3 font-medium">{n.interfaceName}</td>
-                    <td className="py-1.5 pr-3 text-emerald-400">{n.status}</td>
-                    <td className="py-1.5 pr-3">{n.ipv4Addresses || '—'}</td>
-                    <td className="py-1.5 pr-3 text-slate-400">{n.macAddress || '—'}</td>
-                    <td className="py-1.5 pr-3 text-right">{n.linkSpeedMbps > 0 ? `${n.linkSpeedMbps} Mbps` : '—'}</td>
-                    <td className="py-1.5 pr-3 text-right">{formatBytes(n.rxBytesPerSec)}/s</td>
-                    <td className="py-1.5 pr-3 text-right">{formatBytes(n.txBytesPerSec)}/s</td>
-                    <td className="py-1.5 text-right">{n.rxErrors + n.txErrors}/{n.rxDrops + n.txDrops}</td>
-                  </tr>
-                ))}
+                {networkModel.visibleInterfaces.map((n) => {
+                  const color = networkModel.colorMap.get(n.interfaceName) ?? '#0ea5e9';
+                  const statusColor =
+                    n.status === 'Up'
+                      ? 'text-emerald-400'
+                      : n.status === 'Down'
+                        ? 'text-rose-400'
+                        : 'text-slate-400';
+                  return (
+                    <tr key={n.interfaceName} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-1.5 pr-3 font-medium">
+                        <span className="inline-flex items-center gap-2">
+                          <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                          <span>{n.interfaceName}</span>
+                        </span>
+                      </td>
+                      <td className={`py-1.5 pr-3 ${statusColor}`}>{n.status}</td>
+                      <td className="py-1.5 pr-3">{n.ipv4Addresses || '—'}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{n.macAddress || '—'}</td>
+                      <td className="py-1.5 pr-3 text-right">{n.linkSpeedMbps > 0 ? `${n.linkSpeedMbps} Mbps` : '—'}</td>
+                      <td className="py-1.5 pr-3 text-right">{formatBytes(n.rxBytesPerSec)}/s</td>
+                      <td className="py-1.5 pr-3 text-right">{formatBytes(n.txBytesPerSec)}/s</td>
+                      <td className="py-1.5 text-right">{n.rxErrors + n.txErrors}/{n.rxDrops + n.txDrops}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
