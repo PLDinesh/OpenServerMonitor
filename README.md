@@ -46,7 +46,7 @@ Or start the containers manually (`postgres`, `mailpit`, `manager`, `webapi`, `w
 docker compose up --build -d
 ```
 
-- **Web UI:** http://localhost:8080
+- **Web UI:** http://localhost:8088 (override with `OSM_WEB_PORT`)
 - **Agent Manager API:** http://localhost:5100/health
 - **Web Query API:** http://localhost:5200/health
 - **Mailpit SMTP Web UI:** http://localhost:8025

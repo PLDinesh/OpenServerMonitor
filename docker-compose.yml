@@ -66,7 +66,7 @@ services:
       dockerfile: Dockerfile
     container_name: osm-web
     ports:
-      - "8080:80"
+      - "${OSM_WEB_PORT:-8088}:80"
     depends_on:
       - webapi
 

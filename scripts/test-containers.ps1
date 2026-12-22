@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$WebPort = if ($env:OSM_WEB_PORT) { $env:OSM_WEB_PORT } else { "8088" }
 $Passed = 0
 
 function Write-Step([string]$msg) {
@@ -89,12 +90,12 @@ try {
 
     Wait-Http200 "http://localhost:5100/health" "Manager"
     Wait-Http200 "http://localhost:5200/health" "WebApi"
-    Wait-Http200 "http://localhost:8080/" "Web UI (Nginx)"
+    Wait-Http200 "http://localhost:$WebPort/" "Web UI (Nginx)"
     Assert-Check $true "All container health checks passed"
 
-    # 3. End-to-end smoke tests via Nginx reverse proxy (http://localhost:8080)
+    # 3. End-to-end smoke tests via Nginx reverse proxy
     Write-Step "Running live container E2E smoke tests"
-    $BaseUrl = "http://localhost:8080"
+    $BaseUrl = "http://localhost:$WebPort"
 
     $loginBody = @{ email = "admin@localhost"; password = $AdminPassword } | ConvertTo-Json
     $loginResp = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/v1/auth/login" -ContentType "application/json" -Body $loginBody
@@ -146,7 +147,7 @@ try {
     Write-Host "============================================================" -ForegroundColor Green
     Write-Host " ALL TESTS PASSED ($Passed checks)" -ForegroundColor Green
     Write-Host "============================================================" -ForegroundColor Green
-    Write-Host " Web UI   : http://localhost:8080"
+    Write-Host " Web UI   : http://localhost:$WebPort"
     Write-Host " WebApi   : http://localhost:5200/health"
     Write-Host " Manager  : http://localhost:5100/health"
     Write-Host " Mailpit  : http://localhost:8025"

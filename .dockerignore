@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+.git/
+.local-run/
+.vs/
+publish/
+installers/
+*.db
+*.db-wal
+*.db-shm

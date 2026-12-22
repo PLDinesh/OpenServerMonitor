@@ -4,6 +4,7 @@ set -euo pipefail
 # Runs all unit tests, builds the full OpenServerMonitor container stack, and executes live E2E smoke tests.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ADMIN_PASSWORD="${OSM_ADMIN_PASSWORD:-ContainerTestAdmin123!}"
+WEB_PORT="${OSM_WEB_PORT:-8088}"
 SKIP_UNIT_TESTS=0
 TEARDOWN=0
 PASSED=0
@@ -61,12 +62,12 @@ step "Building and starting Docker Compose stack"
 
 wait_http200 "http://localhost:5100/health" "Manager"
 wait_http200 "http://localhost:5200/health" "WebApi"
-wait_http200 "http://localhost:8080/" "Web UI (Nginx)"
+wait_http200 "http://localhost:$WEB_PORT/" "Web UI (Nginx)"
 pass "All container health checks passed"
 
-# 3. End-to-end smoke tests via Nginx reverse proxy (http://localhost:8080)
+# 3. End-to-end smoke tests via Nginx reverse proxy
 step "Running live container E2E smoke tests"
-BASE_URL="http://localhost:8080"
+BASE_URL="http://localhost:$WEB_PORT"
 
 TOKEN="$(curl -fsS -X POST "$BASE_URL/api/v1/auth/login" \
   -H "Content-Type: application/json" \
@@ -126,7 +127,7 @@ cat <<EOF
 ============================================================
  ALL TESTS PASSED ($PASSED checks)
 ============================================================
- Web UI   : http://localhost:8080
+ Web UI   : http://localhost:$WEB_PORT
  WebApi   : http://localhost:5200/health
  Manager  : http://localhost:5100/health
  Mailpit  : http://localhost:8025
