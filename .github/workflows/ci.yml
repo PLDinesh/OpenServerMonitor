@@ -66,13 +66,19 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p dist/linux
+          PKG_VERSION="${VERSION}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PKG_VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
           dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/agent-$RID"
           dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/manager-$RID"
-          nfpm pkg -f packaging/nfpm-agent.yaml -p deb -t dist/linux/
-          nfpm pkg -f packaging/nfpm-agent.yaml -p rpm -t dist/linux/
-          nfpm pkg -f packaging/nfpm-manager.yaml -p deb -t dist/linux/
-          nfpm pkg -f packaging/nfpm-manager.yaml -p rpm -t dist/linux/
-          (cd dist/linux && sha256sum * > "SHA256SUMS-${RID}.txt")
+          sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${PKG_VERSION}|g" packaging/nfpm-agent.yaml > /tmp/nfpm-agent.yaml
+          sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${PKG_VERSION}|g" packaging/nfpm-manager.yaml > /tmp/nfpm-manager.yaml
+          nfpm pkg -f /tmp/nfpm-agent.yaml -p deb -t dist/linux/
+          nfpm pkg -f /tmp/nfpm-agent.yaml -p rpm -t dist/linux/
+          nfpm pkg -f /tmp/nfpm-manager.yaml -p deb -t dist/linux/
+          nfpm pkg -f /tmp/nfpm-manager.yaml -p rpm -t dist/linux/
+          (cd dist/linux && sha256sum *.deb *.rpm > "SHA256SUMS-${RID}.txt")
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages-${{ matrix.rid }}
@@ -90,11 +96,15 @@ jobs:
       - name: Publish Win-x64 & Build Inno Setup Installers
         shell: pwsh
         run: |
+          $pkgVersion = $env:VERSION
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $pkgVersion = $env:GITHUB_REF.Substring(11)
+          }
           dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/agent-win-x64
           dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/manager-win-x64
-          iscc /DMyAppVersion=$env:VERSION packaging\windows\agent.iss
-          iscc /DMyAppVersion=$env:VERSION packaging\windows\manager.iss
-          Get-FileHash dist\windows\* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File dist\windows\SHA256SUMS-win-x64.txt -Encoding ascii
+          iscc /DMyAppVersion=$pkgVersion packaging\windows\agent.iss
+          iscc /DMyAppVersion=$pkgVersion packaging\windows\manager.iss
+          Get-FileHash dist\windows\*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File dist\windows\SHA256SUMS-win-x64.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installers
@@ -114,7 +124,7 @@ jobs:
         run: |
           mkdir -p release-files
           find artifacts -type f -exec cp {} release-files/ \;
-          (cd release-files && rm -f SHA256SUMS*.txt && sha256sum * > SHA256SUMS.txt)
+          (cd release-files && rm -f SHA256SUMS*.txt && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
       - uses: softprops/action-gh-release@v2
         with:
           files: release-files/*

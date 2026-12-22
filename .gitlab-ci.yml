@@ -39,12 +39,14 @@ package-linux:
         dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/agent-$RID";
         dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/manager-$RID";
         ARCH=$([ "$RID" = "linux-x64" ] && echo "amd64" || echo "arm64");
-        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-agent.yaml -p deb -t dist/linux/;
-        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-agent.yaml -p rpm -t dist/linux/;
-        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-manager.yaml -p deb -t dist/linux/;
-        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-manager.yaml -p rpm -t dist/linux/;
+        sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${VERSION}|g" packaging/nfpm-agent.yaml > /tmp/nfpm-agent.yaml;
+        sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${VERSION}|g" packaging/nfpm-manager.yaml > /tmp/nfpm-manager.yaml;
+        nfpm pkg -f /tmp/nfpm-agent.yaml -p deb -t dist/linux/;
+        nfpm pkg -f /tmp/nfpm-agent.yaml -p rpm -t dist/linux/;
+        nfpm pkg -f /tmp/nfpm-manager.yaml -p deb -t dist/linux/;
+        nfpm pkg -f /tmp/nfpm-manager.yaml -p rpm -t dist/linux/;
       done
-    - cd dist/linux && sha256sum * > SHA256SUMS.txt
+    - cd dist/linux && sha256sum *.deb *.rpm > SHA256SUMS.txt
   artifacts:
     paths:
       - dist/linux/
