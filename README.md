@@ -11,7 +11,7 @@ OpenServerMonitor uses three decoupled .NET 11 runtime components plus a React 1
   └── openservermonitor-agent (SQLite WAL 48h buffer, read-only, Ed25519 signed gzip batches)
          │  HTTPS POST /api/v1/ingest
          ▼
-[openservermonitor-manager] ──(Npgsql binary COPY)──► [PostgreSQL 17+ (Daily Partitioned)]
+[openservermonitor-manager] ──(Npgsql binary COPY)──► [PostgreSQL 18+ (Daily Partitioned)]
          │  pg_notify (real-time alerts)                          ▲
          ▼                                                        │
 [openservermonitor-webapi]  ◄────(SignalR / REST)────► [OpenServerMonitor.Web (Nginx + React 19)]
@@ -66,7 +66,7 @@ dotnet openservermonitor-webapi.dll --reset-admin-password
 
 ## Local Development (Debug Mode Scripts & VS Code)
 
-Start the entire local stack in **Debug mode** (PostgreSQL 17, Mailpit, `Manager`, `WebApi`, auto-bootstrapped `admin@localhost`, local Ed25519 agent key registration, `Agent`, and Vite Web UI with hot reload):
+Start the entire local stack in **Debug mode** (PostgreSQL 18, Mailpit, `Manager`, `WebApi`, auto-bootstrapped `admin@localhost`, local Ed25519 agent key registration, `Agent`, and Vite Web UI with hot reload):
 
 **Windows (PowerShell):**
 ```powershell

@@ -91,4 +91,41 @@ public sealed class AgentTests : IDisposable
         Assert.NotEqual(first.PublicKeyBase64, rotated.PublicKeyBase64);
         Assert.Equal(rotated.PublicKeyBase64, ks.ReadPublicKey());
     }
+
+    [Fact]
+    public async Task SqliteBuffer_LogCursors_PersistAndUpdate()
+    {
+        var dbPath = Path.Combine(_tempDir, "cursors.db");
+        var buffer = new SqliteLocalMetricBuffer(dbPath);
+        await buffer.InitializeAsync();
+
+        Assert.Null(await buffer.GetLogCursorAsync("win:System"));
+
+        await buffer.SetLogCursorAsync("win:System", "12345");
+        Assert.Equal("12345", await buffer.GetLogCursorAsync("win:System"));
+
+        await buffer.SetLogCursorAsync("win:System", "67890");
+        Assert.Equal("67890", await buffer.GetLogCursorAsync("win:System"));
+    }
+
+    [Fact]
+    public void JournaldParser_FiltersBySeverityAndTruncatesMessage()
+    {
+        var longMsg = new string('x', 3000);
+        var jsonLines = $$"""
+            {"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1700000000000000","PRIORITY":"6","_SYSTEMD_UNIT":"info.service","MESSAGE":"ignored info"}
+            {"__CURSOR":"c2","__REALTIME_TIMESTAMP":"1700000001000000","PRIORITY":"3","_SYSTEMD_UNIT":"nginx.service","MESSAGE":"{{longMsg}}"}
+            {"__CURSOR":"c3","__REALTIME_TIMESTAMP":"1700000002000000","PRIORITY":"2","SYSLOG_IDENTIFIER":"kernel","MESSAGE":"critical failure"}
+            """;
+
+        var (entries, lastCursor) = JournaldParser.ParseJsonLines(jsonLines, SystemLogLevel.Warning);
+
+        Assert.Equal("c3", lastCursor);
+        Assert.Equal(2, entries.Count);
+        Assert.Equal(SystemLogLevel.Error, entries[0].Level);
+        Assert.Equal("nginx.service", entries[0].Source);
+        Assert.Equal(OpenServerMonitor.Shared.Constants.MaxLogMessageLength, entries[0].Message.Length);
+        Assert.Equal(SystemLogLevel.Critical, entries[1].Level);
+        Assert.Equal("kernel", entries[1].Source);
+    }
 }

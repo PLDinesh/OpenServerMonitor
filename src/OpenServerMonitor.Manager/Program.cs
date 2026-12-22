@@ -167,7 +167,10 @@ app.MapPost("/api/v1/ingest", async (
         {
             ConfigVersion = agent.ConfigVersion,
             CollectionIntervalSeconds = agent.CollectionIntervalSeconds,
-            ExcludedDisks = excludedDisks
+            ExcludedDisks = excludedDisks,
+            LogCollectionEnabled = agent.LogCollectionEnabled,
+            MinLogLevel = agent.MinLogLevel,
+            LogChannels = ParseExcludedDisks(agent.LogChannelsJson)
         }
     });
 });

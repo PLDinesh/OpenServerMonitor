@@ -16,4 +16,6 @@ public interface ILocalMetricBuffer
     Task DeleteAcknowledgedAsync(IEnumerable<long> ids, CancellationToken cancellationToken = default);
     Task<int> PurgeOlderThanAsync(TimeSpan maxAge, CancellationToken cancellationToken = default);
     Task<long> CountAsync(CancellationToken cancellationToken = default);
+    Task<string?> GetLogCursorAsync(string channelKey, CancellationToken cancellationToken = default);
+    Task SetLogCursorAsync(string channelKey, string cursorValue, CancellationToken cancellationToken = default);
 }

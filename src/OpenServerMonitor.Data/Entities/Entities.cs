@@ -38,6 +38,11 @@ public sealed class Agent
     public int ConfigVersion { get; set; } = 1;
     public string ExcludedDisksJson { get; set; } = "[]";
 
+    // Read-only System Log collection (Windows Event Log / Linux journald)
+    public bool LogCollectionEnabled { get; set; } = true;
+    public SystemLogLevel MinLogLevel { get; set; } = SystemLogLevel.Warning;
+    public string LogChannelsJson { get; set; } = "[\"System\",\"Application\"]";
+
     // Optional AWS EC2 metadata
     public string? AwsInstanceId { get; set; }
     public string? AwsRegion { get; set; }

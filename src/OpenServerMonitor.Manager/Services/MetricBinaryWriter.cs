@@ -83,6 +83,7 @@ public static class MetricBinaryWriter
         await WriteProcessesAsync(conn, envelopes, ct);
         await WriteSessionsAsync(conn, envelopes, ct);
         await WriteNetworkAsync(conn, envelopes, ct);
+        await WriteSystemLogsAsync(conn, envelopes, ct);
     }
 
     private static async Task WriteCpuAsync(NpgsqlConnection conn, IReadOnlyList<MetricBatchEnvelope> envelopes, CancellationToken ct)
@@ -258,6 +259,31 @@ public static class MetricBinaryWriter
                 await writer.WriteAsync(n.TxErrors, NpgsqlDbType.Bigint, ct);
                 await writer.WriteAsync(n.RxDrops, NpgsqlDbType.Bigint, ct);
                 await writer.WriteAsync(n.TxDrops, NpgsqlDbType.Bigint, ct);
+            }
+        }
+        await writer.CompleteAsync(ct);
+    }
+
+    private static async Task WriteSystemLogsAsync(NpgsqlConnection conn, IReadOnlyList<MetricBatchEnvelope> envelopes, CancellationToken ct)
+    {
+        var hasAny = envelopes.Any(e => e.Batch.SystemLogs.Count > 0);
+        if (!hasAny) return;
+
+        await using var writer = await conn.BeginBinaryImportAsync(
+            "COPY system_log_entries (agent_id, recorded_at_utc, channel, source, event_id, level, message) FROM STDIN (FORMAT BINARY)", ct);
+
+        foreach (var env in envelopes)
+        {
+            foreach (var log in env.Batch.SystemLogs)
+            {
+                await writer.StartRowAsync(ct);
+                await writer.WriteAsync(env.Batch.AgentId, NpgsqlDbType.Uuid, ct);
+                await writer.WriteAsync(EnsureUtc(log.RecordedAtUtc), NpgsqlDbType.TimestampTz, ct);
+                await writer.WriteAsync(Trim(log.Channel, 128), NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(Trim(log.Source, 256), NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(log.EventId, NpgsqlDbType.Integer, ct);
+                await writer.WriteAsync((int)log.Level, NpgsqlDbType.Integer, ct);
+                await writer.WriteAsync(Trim(log.Message, OpenServerMonitor.Shared.Constants.MaxLogMessageLength), NpgsqlDbType.Text, ct);
             }
         }
         await writer.CompleteAsync(ct);

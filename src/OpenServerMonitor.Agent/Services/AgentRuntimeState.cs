@@ -12,6 +12,9 @@ public sealed class AgentRuntimeState
     private int _configVersion = 1;
     private int _collectionIntervalSeconds;
     private List<string> _excludedDisks;
+    private bool _logCollectionEnabled = true;
+    private SystemLogLevel _minLogLevel = SystemLogLevel.Warning;
+    private List<string> _logChannels = ["System", "Application"];
 
     public AgentRuntimeState(IOptions<AgentOptions> options)
     {
@@ -29,6 +32,21 @@ public sealed class AgentRuntimeState
         get { lock (_lock) return [.. _excludedDisks]; }
     }
 
+    public bool LogCollectionEnabled
+    {
+        get { lock (_lock) return _logCollectionEnabled; }
+    }
+
+    public SystemLogLevel MinLogLevel
+    {
+        get { lock (_lock) return _minLogLevel; }
+    }
+
+    public IReadOnlyList<string> LogChannels
+    {
+        get { lock (_lock) return [.. _logChannels]; }
+    }
+
     public void ApplyConfig(AgentConfigDto? config)
     {
         if (config is null) return;
@@ -40,6 +58,10 @@ public sealed class AgentRuntimeState
                 if (config.CollectionIntervalSeconds >= 5)
                     _collectionIntervalSeconds = config.CollectionIntervalSeconds;
                 _excludedDisks = config.ExcludedDisks ?? [];
+                _logCollectionEnabled = config.LogCollectionEnabled;
+                _minLogLevel = config.MinLogLevel;
+                if (config.LogChannels is { Count: > 0 })
+                    _logChannels = config.LogChannels;
             }
         }
     }

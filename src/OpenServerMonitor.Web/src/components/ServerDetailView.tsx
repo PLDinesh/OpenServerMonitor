@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2 } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
+import { SystemLogsTab } from './SystemLogsTab';
 import {
   formatBytes,
   type CpuMetric,
@@ -14,7 +15,7 @@ import {
   type UserRole,
 } from '../types';
 
-type TabKey = 'cpu' | 'memory' | 'processes' | 'sessions' | 'disks' | 'network';
+type TabKey = 'cpu' | 'memory' | 'processes' | 'sessions' | 'disks' | 'network' | 'logs';
 
 interface ServerDetailViewProps {
   serverId: string;
@@ -118,6 +119,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     { key: 'sessions', label: `Sessions (${sessions.length})`, icon: <Users className="h-3.5 w-3.5" /> },
     { key: 'disks', label: `Disks (${latestDisks.length})`, icon: <HardDrive className="h-3.5 w-3.5" /> },
     { key: 'network', label: 'Network', icon: <Network className="h-3.5 w-3.5" /> },
+    { key: 'logs', label: 'System Logs', icon: <ScrollText className="h-3.5 w-3.5" /> },
   ];
 
   const statusBadge =
@@ -543,6 +545,10 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'logs' && (
+        <SystemLogsTab serverId={serverId} rangeMinutes={rangeMinutes} darkMode={darkMode} />
       )}
     </div>
   );

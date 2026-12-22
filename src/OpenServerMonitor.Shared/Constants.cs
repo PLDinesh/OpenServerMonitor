@@ -43,4 +43,6 @@ public static class Constants
     // Limits
     public const int MaxProcessesPerSnapshot = 150;
     public const int MaxCommandLineLength = 512;
+    public const int MaxLogEntriesPerBatch = 100;
+    public const int MaxLogMessageLength = 2048;
 }

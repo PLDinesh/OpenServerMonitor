@@ -55,6 +55,8 @@ export function ServerManagementView({
   const [edGroupId, setEdGroupId] = useState('');
   const [edInterval, setEdInterval] = useState(15);
   const [edExcludedDisks, setEdExcludedDisks] = useState('');
+  const [edLogEnabled, setEdLogEnabled] = useState(true);
+  const [edMinLogLevel, setEdMinLogLevel] = useState('Warning');
   const [edCpu, setEdCpu] = useState(90);
   const [edMem, setEdMem] = useState(90);
   const [edDisk, setEdDisk] = useState(85);
@@ -90,6 +92,8 @@ export function ServerManagementView({
     setEdGroupId(srv.groupId ?? '');
     setEdInterval(srv.collectionIntervalSeconds);
     setEdExcludedDisks((srv.excludedDisks ?? []).join(', '));
+    setEdLogEnabled(srv.logCollectionEnabled ?? true);
+    setEdMinLogLevel(srv.minLogLevel ?? 'Warning');
     setEdCpu(srv.cpuAlertThreshold);
     setEdMem(srv.memoryAlertThreshold);
     setEdDisk(srv.diskAlertThreshold);
@@ -181,6 +185,8 @@ export function ServerManagementView({
         clearGroup: !edGroupId,
         collectionIntervalSeconds: Number(edInterval) || 15,
         excludedDisks,
+        logCollectionEnabled: edLogEnabled,
+        minLogLevel: edMinLogLevel,
         cpuAlertThreshold: Number(edCpu),
         memoryAlertThreshold: Number(edMem),
         diskAlertThreshold: Number(edDisk),
@@ -551,6 +557,21 @@ Agent__AgentId=${regCreatedId}`}
                   <div>
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">Excluded Disks (comma-separated)</label>
                     <input value={edExcludedDisks} onChange={(e) => setEdExcludedDisks(e.target.value)} placeholder="/tmp, D:\" className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 font-mono-metric" />
+                  </div>
+                  <div className="sm:col-span-2 pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <label className="flex items-center gap-2 font-medium">
+                      <input type="checkbox" checked={edLogEnabled} onChange={(e) => setEdLogEnabled(e.target.checked)} />
+                      Collect System Logs (Event Log / journald, read-only)
+                    </label>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-400 mb-1">Minimum Log Severity</label>
+                      <select value={edMinLogLevel} onChange={(e) => setEdMinLogLevel(e.target.value)} className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2">
+                        <option value="Critical">Critical only</option>
+                        <option value="Error">Error & Critical</option>
+                        <option value="Warning">Warning, Error & Critical (default)</option>
+                        <option value="Information">Information and above</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
               )}

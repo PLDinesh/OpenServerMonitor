@@ -261,6 +261,8 @@ serversApi.MapGet("/", async (OpenServerMonitorDbContext db, CancellationToken c
         a.GroupId, groupName = a.Group?.Name,
         a.CollectionIntervalSeconds, a.ConfigVersion,
         excludedDisks = ParseList(a.ExcludedDisksJson),
+        a.LogCollectionEnabled, minLogLevel = a.MinLogLevel.ToString(),
+        logChannels = ParseList(a.LogChannelsJson),
         a.AwsInstanceId, a.AwsRegion, a.AwsInstanceType,
         isAws = !string.IsNullOrWhiteSpace(a.AwsInstanceId),
         a.CpuAlertThreshold, a.MemoryAlertThreshold, a.DiskAlertThreshold,
@@ -284,6 +286,8 @@ serversApi.MapGet("/{id:guid}", async (Guid id, OpenServerMonitorDbContext db, C
         a.GroupId, groupName = a.Group?.Name,
         a.CollectionIntervalSeconds, a.ConfigVersion,
         excludedDisks = ParseList(a.ExcludedDisksJson),
+        a.LogCollectionEnabled, minLogLevel = a.MinLogLevel.ToString(),
+        logChannels = ParseList(a.LogChannelsJson),
         a.AwsInstanceId, a.AwsRegion, a.AwsInstanceType,
         a.CpuAlertThreshold, a.MemoryAlertThreshold, a.DiskAlertThreshold,
         hasGoogleChatWebhook = !string.IsNullOrWhiteSpace(a.GoogleChatWebhookEncrypted),
@@ -342,6 +346,10 @@ serversApi.MapPut("/{id:guid}", async (Guid id, UpdateServerRequest req, OpenSer
         agent.TeamsWebhookEncrypted = string.IsNullOrWhiteSpace(req.TeamsWebhook) ? null : protector.Protect(req.TeamsWebhook.Trim());
     if (req.EmailAlertsEnabled.HasValue) agent.EmailAlertsEnabled = req.EmailAlertsEnabled.Value;
     if (req.EmailRecipients is not null) agent.EmailRecipients = req.EmailRecipients.Trim();
+    if (req.LogCollectionEnabled.HasValue) agent.LogCollectionEnabled = req.LogCollectionEnabled.Value;
+    if (!string.IsNullOrWhiteSpace(req.MinLogLevel) && Enum.TryParse<SystemLogLevel>(req.MinLogLevel, true, out var minLvl))
+        agent.MinLogLevel = minLvl;
+    if (req.LogChannels is not null) agent.LogChannelsJson = JsonSerializer.Serialize(req.LogChannels);
 
     agent.ConfigVersion++;
     await WriteAuditAsync(db, principal, "UpdateAgent", "Agent", id.ToString(), agent.DisplayName, ct);
@@ -405,6 +413,66 @@ serversApi.MapGet("/{id:guid}/metrics/{type}", async (Guid id, string type, Date
         "sessions" => Results.Ok(await GetLatestSessionsAsync(db, id, fromUtc, toUtc, ct)),
         _ => Results.BadRequest(new { error = $"Unknown metric type '{type}'." })
     };
+});
+
+// ===== System Logs (Windows Event Log / Linux journald) Query & Filtered Excel Export =====
+serversApi.MapGet("/{id:guid}/metrics/logs", async (
+    Guid id,
+    DateTime? from,
+    DateTime? to,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    int? limit,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-24)).ToUniversalTime();
+    var maxRows = Math.Clamp(limit ?? 200, 1, 1000);
+
+    var rows = await QuerySystemLogsAsync(db, id, fromUtc, toUtc, level, channel, source, q, maxRows, ct);
+    return Results.Ok(rows.Select(l => new
+    {
+        l.Id,
+        l.RecordedAtUtc,
+        l.Channel,
+        l.Source,
+        l.EventId,
+        level = l.Level switch
+        {
+            1 => "Critical",
+            2 => "Error",
+            3 => "Warning",
+            _ => "Information"
+        },
+        levelCode = l.Level,
+        l.Message
+    }));
+});
+
+serversApi.MapGet("/{id:guid}/metrics/logs/export", async (
+    Guid id,
+    DateTime? from,
+    DateTime? to,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var toUtc = (to ?? DateTime.UtcNow).ToUniversalTime();
+    var fromUtc = (from ?? toUtc.AddHours(-24)).ToUniversalTime();
+    var rows = await QuerySystemLogsAsync(db, id, fromUtc, toUtc, level, channel, source, q, 5000, ct);
+
+    var bytes = ExcelExportService.BuildSystemLogsWorkbook(agent, fromUtc, toUtc, rows);
+    var fileName = $"{agent.Hostname}-system-logs-{fromUtc:yyyyMMdd}-{toUtc:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
 });
 
 // ===== Excel (.xlsx) Export =====
@@ -646,6 +714,51 @@ static async Task<List<ProcessMetric>> GetLatestProcessesAsync(OpenServerMonitor
         .ToListAsync(ct);
 }
 
+static async Task<List<SystemLogEntry>> QuerySystemLogsAsync(
+    OpenServerMonitorDbContext db,
+    Guid agentId,
+    DateTime fromUtc,
+    DateTime toUtc,
+    string? level,
+    string? channel,
+    string? source,
+    string? q,
+    int maxRows,
+    CancellationToken ct)
+{
+    var query = db.SystemLogEntries.AsNoTracking()
+        .Where(l => l.AgentId == agentId && l.RecordedAtUtc >= fromUtc && l.RecordedAtUtc <= toUtc);
+
+    if (!string.IsNullOrWhiteSpace(level) && !string.Equals(level, "All", StringComparison.OrdinalIgnoreCase))
+    {
+        if (Enum.TryParse<SystemLogLevel>(level, true, out var parsedLevel))
+        {
+            var code = (int)parsedLevel;
+            query = query.Where(l => l.Level == code);
+        }
+    }
+
+    if (!string.IsNullOrWhiteSpace(channel))
+    {
+        var ch = channel.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Channel.ToLower().Contains(ch));
+    }
+
+    if (!string.IsNullOrWhiteSpace(source))
+    {
+        var src = source.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Source.ToLower().Contains(src));
+    }
+
+    if (!string.IsNullOrWhiteSpace(q))
+    {
+        var term = q.Trim().ToLowerInvariant();
+        query = query.Where(l => l.Message.ToLower().Contains(term) || l.Source.ToLower().Contains(term));
+    }
+
+    return await query.OrderByDescending(l => l.RecordedAtUtc).Take(maxRows).ToListAsync(ct);
+}
+
 static async Task<List<SessionMetric>> GetLatestSessionsAsync(OpenServerMonitorDbContext db, Guid id, DateTime fromUtc, DateTime toUtc, CancellationToken ct)
 {
     var latestTs = await db.SessionMetrics.AsNoTracking()
@@ -715,7 +828,7 @@ sealed record AcceptInviteRequest(string Token, string DisplayName, string Passw
 sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 sealed record UpsertGroupRequest(string Name, string? Description, string? Tag);
 sealed record RegisterServerRequest(string Hostname, string? DisplayName, string PublicKey, Guid? GroupId, int? CollectionIntervalSeconds, List<string>? ExcludedDisks, double? CpuAlertThreshold, double? MemoryAlertThreshold, double? DiskAlertThreshold, string? GoogleChatWebhook, string? TeamsWebhook, bool EmailAlertsEnabled, string? EmailRecipients);
-sealed record UpdateServerRequest(string? DisplayName, Guid? GroupId, bool ClearGroup, int? CollectionIntervalSeconds, List<string>? ExcludedDisks, double? CpuAlertThreshold, double? MemoryAlertThreshold, double? DiskAlertThreshold, string? GoogleChatWebhook, string? TeamsWebhook, bool? EmailAlertsEnabled, string? EmailRecipients);
+sealed record UpdateServerRequest(string? DisplayName, Guid? GroupId, bool ClearGroup, int? CollectionIntervalSeconds, List<string>? ExcludedDisks, double? CpuAlertThreshold, double? MemoryAlertThreshold, double? DiskAlertThreshold, string? GoogleChatWebhook, string? TeamsWebhook, bool? EmailAlertsEnabled, string? EmailRecipients, bool? LogCollectionEnabled, string? MinLogLevel, List<string>? LogChannels);
 sealed record RotateKeyRequest(string NewPublicKey);
 sealed record UpdateSmtpRequest(string Host, int Port, bool UseTls, string? Username, string? Password, string FromAddress, string? FromName);
 sealed record TestSmtpRequest(string ToAddress);

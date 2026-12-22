@@ -66,4 +66,26 @@ public sealed class WebApiTests
         Assert.True(wb.Worksheets.Contains("Processes"));
         Assert.True(wb.Worksheets.Contains("Sessions"));
     }
+
+    [Fact]
+    public void ExcelExportService_BuildSystemLogsWorkbook_ContainsFilteredRows()
+    {
+        var agent = new Agent { Hostname = "srv-01", DisplayName = "Server 01" };
+        var now = DateTime.UtcNow;
+        var logs = new List<SystemLogEntry>
+        {
+            new() { RecordedAtUtc = now, Channel = "System", Source = "Service Control Manager", EventId = 7034, Level = 2, Message = "Service crashed." },
+            new() { RecordedAtUtc = now.AddMinutes(-1), Channel = "journald", Source = "sshd.service", EventId = 0, Level = 3, Message = "Failed password" }
+        };
+
+        var bytes = ExcelExportService.BuildSystemLogsWorkbook(agent, now.AddHours(-1), now, logs);
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.True(wb.Worksheets.Contains("SystemLogs"));
+        var ws = wb.Worksheet("SystemLogs");
+        Assert.Equal("Error", ws.Cell(5, 2).GetString());
+        Assert.Equal("Service crashed.", ws.Cell(5, 6).GetString());
+        Assert.Equal("Warning", ws.Cell(6, 2).GetString());
+    }
 }

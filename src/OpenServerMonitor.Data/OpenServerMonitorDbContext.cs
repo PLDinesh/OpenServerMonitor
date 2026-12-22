@@ -24,6 +24,7 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
     public DbSet<ProcessMetric> ProcessMetrics => Set<ProcessMetric>();
     public DbSet<SessionMetric> SessionMetrics => Set<SessionMetric>();
     public DbSet<NetworkMetric> NetworkMetrics => Set<NetworkMetric>();
+    public DbSet<SystemLogEntry> SystemLogEntries => Set<SystemLogEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -56,6 +57,7 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.Property(x => x.Architecture).HasMaxLength(64);
             e.Property(x => x.AgentVersion).HasMaxLength(64);
             e.Property(x => x.ExcludedDisksJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.LogChannelsJson).HasColumnType("text").IsRequired();
             e.Property(x => x.AwsInstanceId).HasMaxLength(64);
             e.Property(x => x.AwsRegion).HasMaxLength(64);
             e.Property(x => x.AwsInstanceType).HasMaxLength(64);
@@ -253,6 +255,21 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.Property(x => x.TxErrors).HasColumnName("tx_errors");
             e.Property(x => x.RxDrops).HasColumnName("rx_drops");
             e.Property(x => x.TxDrops).HasColumnName("tx_drops");
+            e.HasIndex(x => new { x.AgentId, x.RecordedAtUtc });
+        });
+
+        modelBuilder.Entity<SystemLogEntry>(e =>
+        {
+            e.ToTable("system_log_entries");
+            e.HasKey(x => new { x.Id, x.RecordedAtUtc });
+            e.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+            e.Property(x => x.AgentId).HasColumnName("agent_id");
+            e.Property(x => x.RecordedAtUtc).HasColumnName("recorded_at_utc");
+            e.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(128);
+            e.Property(x => x.Source).HasColumnName("source").HasMaxLength(256);
+            e.Property(x => x.EventId).HasColumnName("event_id");
+            e.Property(x => x.Level).HasColumnName("level");
+            e.Property(x => x.Message).HasColumnName("message").HasColumnType("text");
             e.HasIndex(x => new { x.AgentId, x.RecordedAtUtc });
         });
     }

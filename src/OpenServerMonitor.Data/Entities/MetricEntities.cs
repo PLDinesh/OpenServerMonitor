@@ -99,3 +99,15 @@ public sealed class NetworkMetric
     public long RxDrops { get; set; }
     public long TxDrops { get; set; }
 }
+
+public sealed class SystemLogEntry
+{
+    public long Id { get; set; }
+    public Guid AgentId { get; set; }
+    public DateTime RecordedAtUtc { get; set; }
+    public string Channel { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
+    public int EventId { get; set; }
+    public int Level { get; set; }
+    public string Message { get; set; } = string.Empty;
+}

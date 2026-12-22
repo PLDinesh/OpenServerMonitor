@@ -15,6 +15,7 @@ namespace OpenServerMonitor.Agent.Services;
 
 public sealed class MetricCollectionWorker(
     IMetricCollector collector,
+    ISystemLogCollector systemLogCollector,
     ILocalMetricBuffer buffer,
     AwsImdsMetadataProvider awsMetadataProvider,
     AgentRuntimeState runtimeState,
@@ -35,6 +36,10 @@ public sealed class MetricCollectionWorker(
             try
             {
                 var snapshot = await collector.CollectAsync(agentId, runtimeState.ExcludedDisks, awsMeta, stoppingToken);
+                if (runtimeState.LogCollectionEnabled)
+                {
+                    snapshot.SystemLogs = await systemLogCollector.CollectAsync(runtimeState, buffer, stoppingToken);
+                }
                 await buffer.EnqueueAsync(snapshot, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

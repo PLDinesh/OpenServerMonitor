@@ -52,7 +52,7 @@ function Save-Pid([string]$Name, [int]$ProcessId) {
 
 # 1. Start PostgreSQL & Mailpit
 if (-not $SkipDocker) {
-    Write-Step "Starting PostgreSQL 17 and Mailpit (docker-compose.dev.yml)"
+    Write-Step "Starting PostgreSQL 18 and Mailpit (docker-compose.dev.yml)"
     Push-Location $RepoRoot
     try {
         docker compose -f docker-compose.dev.yml up -d

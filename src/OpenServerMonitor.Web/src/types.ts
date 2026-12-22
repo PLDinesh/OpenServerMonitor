@@ -41,6 +41,9 @@ export interface ServerDetail extends ServerSummary {
   collectionIntervalSeconds: number;
   configVersion: number;
   excludedDisks: string[];
+  logCollectionEnabled: boolean;
+  minLogLevel: 'Critical' | 'Error' | 'Warning' | 'Information' | string;
+  logChannels: string[];
   cpuAlertThreshold: number;
   memoryAlertThreshold: number;
   diskAlertThreshold: number;
@@ -183,6 +186,17 @@ export interface InstallerFile {
   sha256: string;
   downloadUrl: string;
   updatedAtUtc: string;
+}
+
+export interface SystemLogEntry {
+  id: number;
+  recordedAtUtc: string;
+  channel: string;
+  source: string;
+  eventId: number;
+  level: 'Critical' | 'Error' | 'Warning' | 'Information' | string;
+  levelCode: number;
+  message: string;
 }
 
 export function formatBytes(bytes: number): string {

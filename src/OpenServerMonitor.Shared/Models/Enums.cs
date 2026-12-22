@@ -38,3 +38,11 @@ public enum NotificationChannel
     Teams = 2,
     Email = 3
 }
+
+public enum SystemLogLevel
+{
+    Critical = 1,
+    Error = 2,
+    Warning = 3,
+    Information = 4
+}

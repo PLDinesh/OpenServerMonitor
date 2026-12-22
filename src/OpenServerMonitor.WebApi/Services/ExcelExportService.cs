@@ -152,6 +152,54 @@ public static class ExcelExportService
         return ms.ToArray();
     }
 
+    public static byte[] BuildSystemLogsWorkbook(
+        Agent agent,
+        DateTime fromUtc,
+        DateTime toUtc,
+        IReadOnlyList<SystemLogEntry> logs)
+    {
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add("SystemLogs");
+        ws.Cell(1, 1).Value = $"System Logs — {agent.DisplayName} ({agent.Hostname})";
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(2, 1).Value = $"Window (UTC): {fromUtc:u} to {toUtc:u} | Count: {logs.Count}";
+
+        var headers = new[] { "RecordedAtUtc", "Level", "Channel", "Source", "EventId", "Message" };
+        for (var i = 0; i < headers.Length; i++)
+        {
+            var cell = ws.Cell(4, i + 1);
+            cell.Value = headers[i];
+            cell.Style.Font.Bold = true;
+        }
+
+        for (var i = 0; i < logs.Count; i++)
+        {
+            var r = i + 5;
+            var l = logs[i];
+            var levelLabel = l.Level switch
+            {
+                1 => "Critical",
+                2 => "Error",
+                3 => "Warning",
+                _ => "Information"
+            };
+            ws.Cell(r, 1).Value = l.RecordedAtUtc.ToString("u");
+            ws.Cell(r, 2).Value = levelLabel;
+            ws.Cell(r, 3).Value = l.Channel;
+            ws.Cell(r, 4).Value = l.Source;
+            ws.Cell(r, 5).Value = l.EventId;
+            ws.Cell(r, 6).Value = l.Message;
+        }
+
+        ws.Columns(1, 5).AdjustToContents();
+        ws.Column(6).Width = 90;
+        ws.Column(6).Style.Alignment.WrapText = true;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
     private static void WriteHeaders(IXLWorksheet sheet, params string[] headers)
     {
         for (var i = 0; i < headers.Length; i++)

@@ -74,9 +74,15 @@ builder.Services.AddSingleton<ILocalMetricBuffer>(sp =>
 });
 
 if (OperatingSystem.IsWindows())
+{
     builder.Services.AddSingleton<IMetricCollector, WindowsMetricCollector>();
+    builder.Services.AddSingleton<ISystemLogCollector, WindowsEventLogCollector>();
+}
 else
+{
     builder.Services.AddSingleton<IMetricCollector, LinuxMetricCollector>();
+    builder.Services.AddSingleton<ISystemLogCollector, LinuxJournaldLogCollector>();
+}
 
 builder.Services.AddHttpClient<AwsImdsMetadataProvider>();
 builder.Services.AddHttpClient("ManagerClient", client =>

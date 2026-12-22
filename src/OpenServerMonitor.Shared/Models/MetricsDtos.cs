@@ -20,6 +20,17 @@ public sealed class MetricBatchDto
     public List<ProcessMetricDto> Processes { get; set; } = [];
     public List<SessionMetricDto> Sessions { get; set; } = [];
     public List<NetworkMetricDto> NetworkInterfaces { get; set; } = [];
+    public List<SystemLogEntryDto> SystemLogs { get; set; } = [];
+}
+
+public sealed class SystemLogEntryDto
+{
+    public DateTime RecordedAtUtc { get; set; } = DateTime.UtcNow;
+    public string Channel { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
+    public int EventId { get; set; }
+    public SystemLogLevel Level { get; set; } = SystemLogLevel.Warning;
+    public string Message { get; set; } = string.Empty;
 }
 
 public sealed class CpuMetricDto
@@ -109,6 +120,9 @@ public sealed class AgentConfigDto
     public int ConfigVersion { get; set; } = 1;
     public int CollectionIntervalSeconds { get; set; } = Constants.DefaultCollectionIntervalSeconds;
     public List<string> ExcludedDisks { get; set; } = [];
+    public bool LogCollectionEnabled { get; set; } = true;
+    public SystemLogLevel MinLogLevel { get; set; } = SystemLogLevel.Warning;
+    public List<string> LogChannels { get; set; } = ["System", "Application"];
 }
 
 public sealed class IngestResponseDto

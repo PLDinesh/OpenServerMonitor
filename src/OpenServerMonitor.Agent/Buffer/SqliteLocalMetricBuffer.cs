@@ -12,9 +12,17 @@ public sealed class BufferedMetricEntity
     public string PayloadJson { get; set; } = string.Empty;
 }
 
+public sealed class LogCursorEntity
+{
+    public string ChannelKey { get; set; } = string.Empty;
+    public string CursorValue { get; set; } = string.Empty;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class AgentBufferDbContext(DbContextOptions<AgentBufferDbContext> options) : DbContext(options)
 {
     public DbSet<BufferedMetricEntity> BufferedMetrics => Set<BufferedMetricEntity>();
+    public DbSet<LogCursorEntity> LogCursors => Set<LogCursorEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -27,6 +35,15 @@ public sealed class AgentBufferDbContext(DbContextOptions<AgentBufferDbContext> 
             e.Property(x => x.CreatedAtUtc).IsRequired();
             e.Property(x => x.PayloadJson).IsRequired();
             e.HasIndex(x => x.CreatedAtUtc);
+        });
+
+        modelBuilder.Entity<LogCursorEntity>(e =>
+        {
+            e.ToTable("log_cursors");
+            e.HasKey(x => x.ChannelKey);
+            e.Property(x => x.ChannelKey).HasMaxLength(128).IsRequired();
+            e.Property(x => x.CursorValue).IsRequired();
+            e.Property(x => x.UpdatedAtUtc).IsRequired();
         });
     }
 }
@@ -65,6 +82,14 @@ public sealed class SqliteLocalMetricBuffer : ILocalMetricBuffer
             await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken);
             await db.Database.ExecuteSqlRawAsync("PRAGMA synchronous=NORMAL;", cancellationToken);
             await db.Database.ExecuteSqlRawAsync("PRAGMA busy_timeout=5000;", cancellationToken);
+            // Ensure log_cursors exists for upgrades of pre-existing SQLite buffer files
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS log_cursors (
+                    "ChannelKey" TEXT NOT NULL PRIMARY KEY,
+                    "CursorValue" TEXT NOT NULL,
+                    "UpdatedAtUtc" TEXT NOT NULL
+                );
+                """, cancellationToken);
             _initialized = true;
         }
         finally
@@ -125,6 +150,36 @@ public sealed class SqliteLocalMetricBuffer : ILocalMetricBuffer
         await InitializeAsync(cancellationToken);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken);
         return await db.BufferedMetrics.LongCountAsync(cancellationToken);
+    }
+
+    public async Task<string?> GetLogCursorAsync(string channelKey, CancellationToken cancellationToken = default)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var entity = await db.LogCursors.AsNoTracking().FirstOrDefaultAsync(x => x.ChannelKey == channelKey, cancellationToken);
+        return entity?.CursorValue;
+    }
+
+    public async Task SetLogCursorAsync(string channelKey, string cursorValue, CancellationToken cancellationToken = default)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var existing = await db.LogCursors.FirstOrDefaultAsync(x => x.ChannelKey == channelKey, cancellationToken);
+        if (existing is null)
+        {
+            db.LogCursors.Add(new LogCursorEntity
+            {
+                ChannelKey = channelKey,
+                CursorValue = cursorValue,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+        }
+        else
+        {
+            existing.CursorValue = cursorValue;
+            existing.UpdatedAtUtc = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private sealed class SimpleDbContextFactory(DbContextOptions<AgentBufferDbContext> options)

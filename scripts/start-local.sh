@@ -41,7 +41,7 @@ wait_http() {
 
 # 1. Start PostgreSQL & Mailpit
 if [[ "$SKIP_DOCKER" -eq 0 ]]; then
-  step "Starting PostgreSQL 17 and Mailpit (docker-compose.dev.yml)"
+  step "Starting PostgreSQL 18 and Mailpit (docker-compose.dev.yml)"
   (cd "$REPO_ROOT" && docker compose -f docker-compose.dev.yml up -d)
   echo "    Waiting for PostgreSQL to accept connections..."
   for ((i = 1; i <= 60; i++)); do
