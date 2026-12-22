@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: osm-postgres
+    environment:
+      POSTGRES_DB: openservermonitor
+      POSTGRES_USER: osm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-osm_dev_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U osm -d openservermonitor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: osm-mailpit
+    ports:
+      - "8025:8025"   # Web UI for viewing test emails
+
+  manager:
+    build:
+      context: .
+      dockerfile: src/OpenServerMonitor.Manager/Dockerfile
+    container_name: osm-manager
+    environment:
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=openservermonitor;Username=osm;Password=${POSTGRES_PASSWORD:-osm_dev_password}
+      Urls: http://0.0.0.0:5100
+    ports:
+      - "5100:5100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5100/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  webapi:
+    build:
+      context: .
+      dockerfile: src/OpenServerMonitor.WebApi/Dockerfile
+    container_name: osm-webapi
+    environment:
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=openservermonitor;Username=osm;Password=${POSTGRES_PASSWORD:-osm_dev_password}
+      OSM_JWT_SIGNING_KEY: ${OSM_JWT_SIGNING_KEY:-ChangeThisToARandom32PlusCharacterSecretInProduction!}
+      Installers__Directory: /app/installers
+      Urls: http://0.0.0.0:5200
+    ports:
+      - "5200:5200"
+    volumes:
+      - ./installers:/app/installers:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      manager:
+        condition: service_started
+
+  web:
+    build:
+      context: src/OpenServerMonitor.Web
+      dockerfile: Dockerfile
+    container_name: osm-web
+    ports:
+      - "8080:80"
+    depends_on:
+      - webapi
+
+  agent:
+    build:
+      context: .
+      dockerfile: src/OpenServerMonitor.Agent/Dockerfile
+    container_name: osm-sample-agent
+    environment:
+      Agent__ManagerUrl: http://manager:5100
+      Agent__AgentId: ${SAMPLE_AGENT_ID:-}
+      Agent__DataDirectory: /var/lib/openservermonitor-agent
+    volumes:
+      - agent_data:/var/lib/openservermonitor-agent
+    depends_on:
+      manager:
+        condition: service_started
+
+volumes:
+  pgdata:
+  agent_data:

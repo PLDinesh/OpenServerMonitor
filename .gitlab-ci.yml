@@ -1,0 +1,50 @@
+stages:
+  - test
+  - package
+
+variables:
+  VERSION: "1.0.0"
+
+dotnet-test:
+  stage: test
+  image: mcr.microsoft.com/dotnet/sdk:11.0
+  script:
+    - dotnet restore OpenServerMonitor.slnx
+    - dotnet build OpenServerMonitor.slnx -c Release --no-restore
+    - dotnet test OpenServerMonitor.slnx -c Release --no-build
+
+web-build:
+  stage: test
+  image: node:22-alpine
+  script:
+    - cd src/OpenServerMonitor.Web
+    - npm ci
+    - npm run build
+  artifacts:
+    paths:
+      - src/OpenServerMonitor.Web/dist/
+
+package-linux:
+  stage: package
+  image: mcr.microsoft.com/dotnet/sdk:11.0
+  only:
+    - main
+    - tags
+  before_script:
+    - apt-get update && apt-get install -y curl tar
+    - curl -sSL https://github.com/goreleaser/nfpm/releases/download/v2.41.3/nfpm_2.41.3_Linux_x86_64.tar.gz | tar -xz -C /usr/local/bin nfpm
+  script:
+    - mkdir -p dist/linux
+    - for RID in linux-x64 linux-arm64; do
+        dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/agent-$RID";
+        dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/manager-$RID";
+        ARCH=$([ "$RID" = "linux-x64" ] && echo "amd64" || echo "arm64");
+        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-agent.yaml -p deb -t dist/linux/;
+        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-agent.yaml -p rpm -t dist/linux/;
+        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-manager.yaml -p deb -t dist/linux/;
+        RID="$RID" ARCH="$ARCH" VERSION="$VERSION" nfpm pkg -f packaging/nfpm-manager.yaml -p rpm -t dist/linux/;
+      done
+    - cd dist/linux && sha256sum * > SHA256SUMS.txt
+  artifacts:
+    paths:
+      - dist/linux/

@@ -1,0 +1,19 @@
+name: "openservermonitor-agent"
+arch: "${ARCH}"
+platform: "linux"
+version: "${VERSION}"
+maintainer: "OpenServerMonitor Contributors"
+description: "Lightweight read-only server monitoring collector agent"
+license: "Apache-2.0"
+contents:
+  - src: ./publish/agent-${RID}/openservermonitor-agent
+    dst: /usr/local/bin/openservermonitor-agent
+    file_info:
+      mode: 0755
+  - src: ./packaging/systemd/openservermonitor-agent.service
+    dst: /etc/systemd/system/openservermonitor-agent.service
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh
+  preremove: ./packaging/scripts/preremove.sh

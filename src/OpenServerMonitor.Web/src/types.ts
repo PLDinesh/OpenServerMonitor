@@ -1,0 +1,162 @@
+export type UserRole = 'ReadOnly' | 'PowerUser' | 'Admin';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+}
+
+export interface ServerSummary {
+  id: string;
+  hostname: string;
+  displayName: string;
+  osType: string;
+  osVersion?: string;
+  architecture?: string;
+  status: 'Pending' | 'Online' | 'Warning' | 'Critical' | 'Offline' | string;
+  lastSeenUtc?: string;
+  groupId?: string | null;
+  isAws: boolean;
+  awsRegion?: string;
+  awsInstanceType?: string;
+}
+
+export interface ServerGroupNode {
+  id: string;
+  name: string;
+  description?: string;
+  tag?: string;
+  servers: ServerSummary[];
+}
+
+export interface GroupsResponse {
+  groups: ServerGroupNode[];
+  ungrouped: ServerSummary[];
+}
+
+export interface ServerDetail extends ServerSummary {
+  agentVersion?: string;
+  groupName?: string;
+  collectionIntervalSeconds: number;
+  configVersion: number;
+  excludedDisks: string[];
+  cpuAlertThreshold: number;
+  memoryAlertThreshold: number;
+  diskAlertThreshold: number;
+  hasGoogleChatWebhook: boolean;
+  hasTeamsWebhook: boolean;
+  emailAlertsEnabled: boolean;
+  emailRecipients?: string;
+  publicKey: string;
+  hasPendingKey: boolean;
+  keyRotatedAtUtc?: string;
+  isActive: boolean;
+  createdAtUtc: string;
+}
+
+export interface CpuMetric {
+  recordedAtUtc: string;
+  totalPercent: number;
+  userPercent: number;
+  systemPercent: number;
+  ioWaitPercent: number;
+  idlePercent: number;
+  perCorePercentJson: string;
+  loadAverage1m?: number;
+  loadAverage5m?: number;
+  loadAverage15m?: number;
+  coreCount: number;
+}
+
+export interface MemoryMetric {
+  recordedAtUtc: string;
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  cachedBytes: number;
+  buffersBytes: number;
+  usedPercent: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+  swapUsedPercent: number;
+}
+
+export interface DiskMetric {
+  recordedAtUtc: string;
+  mountPoint: string;
+  filesystem: string;
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  usedPercent: number;
+  readIops: number;
+  writeIops: number;
+  readBytesPerSec: number;
+  writeBytesPerSec: number;
+}
+
+export interface ProcessMetric {
+  recordedAtUtc: string;
+  pid: number;
+  name: string;
+  username: string;
+  state: string;
+  cpuPercent: number;
+  workingSetBytes: number;
+  privateBytes: number;
+  commandLine: string;
+  threadCount: number;
+}
+
+export interface SessionMetric {
+  recordedAtUtc: string;
+  sessionId: string;
+  username: string;
+  sessionType: string;
+  clientHost: string;
+  state: string;
+  logonTimeUtc?: string;
+}
+
+export interface NetworkMetric {
+  recordedAtUtc: string;
+  interfaceName: string;
+  macAddress: string;
+  ipv4Addresses: string;
+  ipv6Addresses: string;
+  linkSpeedMbps: number;
+  status: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  rxPacketsPerSec: number;
+  txPacketsPerSec: number;
+  rxErrors: number;
+  txErrors: number;
+  rxDrops: number;
+  txDrops: number;
+}
+
+export interface AlertPayload {
+  alertEventId: string;
+  agentId: string;
+  hostname: string;
+  displayName: string;
+  ruleKey: string;
+  severity: number;
+  title: string;
+  message: string;
+  occurredAtUtc: string;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
