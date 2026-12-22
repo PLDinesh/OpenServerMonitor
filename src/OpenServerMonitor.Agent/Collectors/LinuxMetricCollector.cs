@@ -10,6 +10,7 @@ public sealed class LinuxMetricCollector : IMetricCollector
 {
     private (long User, long Nice, long System, long Idle, long IoWait, long Irq, long SoftIrq)? _prevTotal;
     private Dictionary<int, (long User, long Nice, long System, long Idle, long IoWait, long Irq, long SoftIrq)> _prevCores = new();
+    private readonly Dictionary<string, (long Reads, long ReadBytes, long Writes, long WriteBytes, DateTime AtUtc)> _prevDiskStats = new(StringComparer.Ordinal);
 
     public async Task<MetricBatchDto> CollectAsync(
         Guid agentId,
@@ -32,13 +33,72 @@ public sealed class LinuxMetricCollector : IMetricCollector
             AwsInstanceType = awsMetadata?.InstanceType,
             Cpu = await CollectCpuAsync(cancellationToken),
             Memory = await CollectMemoryAsync(cancellationToken),
-            Disks = SharedCollectorHelpers.CollectDrives(excludedDisks),
+            Disks = await CollectDisksWithIoAsync(excludedDisks, cancellationToken),
             Processes = SharedCollectorHelpers.CollectProcesses(ReadLinuxPrivateBytes),
             Sessions = await CollectSessionsAsync(cancellationToken),
             NetworkInterfaces = SharedCollectorHelpers.CollectNetworkInterfaces()
         };
 
         return batch;
+    }
+
+    private async Task<List<DiskMetricDto>> CollectDisksWithIoAsync(IReadOnlyCollection<string> excludedDisks, CancellationToken ct)
+    {
+        var drives = SharedCollectorHelpers.CollectDrives(excludedDisks);
+        try
+        {
+            if (!File.Exists("/proc/mounts") || !File.Exists("/proc/diskstats"))
+                return drives;
+
+            var mountToDev = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in await File.ReadAllLinesAsync("/proc/mounts", ct))
+            {
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && parts[0].StartsWith("/dev/", StringComparison.Ordinal))
+                {
+                    mountToDev[parts[1]] = Path.GetFileName(parts[0]);
+                }
+            }
+
+            var now = DateTime.UtcNow;
+            var statsByDev = new Dictionary<string, (long Reads, long ReadBytes, long Writes, long WriteBytes)>(StringComparer.Ordinal);
+            foreach (var line in await File.ReadAllLinesAsync("/proc/diskstats", ct))
+            {
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 10) continue;
+                var dev = parts[2];
+                var reads = ParseLong(parts[3]);
+                var readSectors = ParseLong(parts[5]);
+                var writes = ParseLong(parts[7]);
+                var writeSectors = ParseLong(parts[9]);
+                statsByDev[dev] = (reads, readSectors * 512L, writes, writeSectors * 512L);
+            }
+
+            foreach (var d in drives)
+            {
+                if (!mountToDev.TryGetValue(d.MountPoint, out var dev) ||
+                    !statsByDev.TryGetValue(dev, out var cur))
+                    continue;
+
+                if (_prevDiskStats.TryGetValue(dev, out var prev))
+                {
+                    var dt = (now - prev.AtUtc).TotalSeconds;
+                    if (dt > 0.1)
+                    {
+                        d.ReadIops = Math.Max(0, Math.Round((cur.Reads - prev.Reads) / dt, 2));
+                        d.WriteIops = Math.Max(0, Math.Round((cur.Writes - prev.Writes) / dt, 2));
+                        d.ReadBytesPerSec = Math.Max(0, Math.Round((cur.ReadBytes - prev.ReadBytes) / dt, 2));
+                        d.WriteBytesPerSec = Math.Max(0, Math.Round((cur.WriteBytes - prev.WriteBytes) / dt, 2));
+                    }
+                }
+                _prevDiskStats[dev] = (cur.Reads, cur.ReadBytes, cur.Writes, cur.WriteBytes, now);
+            }
+        }
+        catch
+        {
+            // Ignore read failures on restricted containers.
+        }
+        return drives;
     }
 
     private async Task<CpuMetricDto> CollectCpuAsync(CancellationToken ct)

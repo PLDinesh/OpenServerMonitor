@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using OpenServerMonitor.Shared.Models;
@@ -8,6 +9,7 @@ namespace OpenServerMonitor.Agent.Collectors;
 public sealed class WindowsMetricCollector : IMetricCollector
 {
     private (ulong Idle, ulong Kernel, ulong User)? _prevCpuTimes;
+    private readonly Dictionary<string, (PerformanceCounter ReadBytes, PerformanceCounter WriteBytes, PerformanceCounter ReadOps, PerformanceCounter WriteOps)> _diskCounters = new(StringComparer.OrdinalIgnoreCase);
 
     public Task<MetricBatchDto> CollectAsync(
         Guid agentId,
@@ -30,13 +32,53 @@ public sealed class WindowsMetricCollector : IMetricCollector
             AwsInstanceType = awsMetadata?.InstanceType,
             Cpu = CollectCpu(),
             Memory = CollectMemory(),
-            Disks = SharedCollectorHelpers.CollectDrives(excludedDisks),
+            Disks = CollectDisksWithIo(excludedDisks),
             Processes = SharedCollectorHelpers.CollectProcesses(),
             Sessions = CollectWindowsSessions(),
             NetworkInterfaces = SharedCollectorHelpers.CollectNetworkInterfaces()
         };
 
         return Task.FromResult(batch);
+    }
+
+    private List<DiskMetricDto> CollectDisksWithIo(IReadOnlyCollection<string> excludedDisks)
+    {
+        var drives = SharedCollectorHelpers.CollectDrives(excludedDisks);
+        foreach (var d in drives)
+        {
+            try
+            {
+                var instance = d.MountPoint.TrimEnd('\\');
+                if (string.IsNullOrWhiteSpace(instance)) continue;
+
+                if (!_diskCounters.TryGetValue(instance, out var c))
+                {
+                    c = (
+                        new PerformanceCounter("LogicalDisk", "Disk Read Bytes/sec", instance, readOnly: true),
+                        new PerformanceCounter("LogicalDisk", "Disk Write Bytes/sec", instance, readOnly: true),
+                        new PerformanceCounter("LogicalDisk", "Disk Reads/sec", instance, readOnly: true),
+                        new PerformanceCounter("LogicalDisk", "Disk Writes/sec", instance, readOnly: true));
+                    _diskCounters[instance] = c;
+                    // Prime counters once; first reading is 0.
+                    _ = c.ReadBytes.NextValue();
+                    _ = c.WriteBytes.NextValue();
+                    _ = c.ReadOps.NextValue();
+                    _ = c.WriteOps.NextValue();
+                }
+                else
+                {
+                    d.ReadBytesPerSec = Math.Round(c.ReadBytes.NextValue(), 2);
+                    d.WriteBytesPerSec = Math.Round(c.WriteBytes.NextValue(), 2);
+                    d.ReadIops = Math.Round(c.ReadOps.NextValue(), 2);
+                    d.WriteIops = Math.Round(c.WriteOps.NextValue(), 2);
+                }
+            }
+            catch
+            {
+                // Ignore drives without LogicalDisk performance counter instances (e.g., network shares).
+            }
+        }
+        return drives;
     }
 
     private CpuMetricDto CollectCpu()

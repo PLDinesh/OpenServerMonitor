@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
 import { SystemLogsTab } from './SystemLogsTab';
@@ -65,6 +65,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
   const [procQuery, setProcQuery] = useState('');
   const [procSort, setProcSort] = useState<'cpuPercent' | 'workingSetBytes' | 'privateBytes'>('cpuPercent');
   const [activeNicsOnly, setActiveNicsOnly] = useState(true);
+  const [selectedDisk, setSelectedDisk] = useState<string | null>(null);
   const canEdit = userRole === 'PowerUser' || userRole === 'Admin';
 
   useEffect(() => {
@@ -133,6 +134,13 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     }
     return Array.from(map.values());
   }, [disks]);
+
+  const selectedDiskSeries = useMemo(() => {
+    if (!selectedDisk) return [];
+    return disks
+      .filter((d) => d.mountPoint === selectedDisk)
+      .sort((a, b) => a.recordedAtUtc.localeCompare(b.recordedAtUtc));
+  }, [disks, selectedDisk]);
 
   const networkModel = useMemo(() => {
     const byName = new Map<string, NetworkMetric[]>();
@@ -540,43 +548,177 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
       )}
 
       {tab === 'disks' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {latestDisks.map((d) => {
-            const isExcluded = (detail?.excludedDisks ?? []).some((x) => x.toLowerCase() === d.mountPoint.toLowerCase());
-            return (
-              <div key={d.mountPoint} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-mono-metric font-semibold text-sm">{d.mountPoint}</span>
-                    <span className="ml-2 text-xs text-slate-500">{d.filesystem}</span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {latestDisks.map((d) => {
+              const isExcluded = (detail?.excludedDisks ?? []).some((x) => x.toLowerCase() === d.mountPoint.toLowerCase());
+              const isSelected = selectedDisk === d.mountPoint;
+              return (
+                <div
+                  key={d.mountPoint}
+                  onClick={() => setSelectedDisk(isSelected ? null : d.mountPoint)}
+                  className={`cursor-pointer rounded-lg border bg-white dark:bg-slate-900 p-4 space-y-2 transition ${
+                    isSelected
+                      ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="font-mono-metric font-semibold text-sm">{d.mountPoint}</span>
+                      <span className="ml-2 text-xs text-slate-500">{d.filesystem}</span>
+                    </div>
+                    {canEdit && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExcludeDisk(d.mountPoint);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
+                          isExcluded
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <Ban className="h-3 w-3" />
+                        {isExcluded ? 'Excluded' : 'Exclude'}
+                      </button>
+                    )}
                   </div>
-                  {canEdit && (
-                    <button
-                      onClick={() => toggleExcludeDisk(d.mountPoint)}
-                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
-                        isExcluded
-                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                          : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <Ban className="h-3 w-3" />
-                      {isExcluded ? 'Excluded' : 'Exclude'}
-                    </button>
-                  )}
+                  <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full ${d.usedPercent > 85 ? 'bg-rose-500' : d.usedPercent > 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                      style={{ width: `${Math.min(100, d.usedPercent)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between font-mono-metric text-xs text-slate-500">
+                    <span>{formatBytes(d.usedBytes)} / {formatBytes(d.totalBytes)}</span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">{d.usedPercent.toFixed(1)}%</span>
+                  </div>
+                  <div className="flex justify-between font-mono-metric text-[11px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800/60">
+                    <span>R: {formatBytes(d.readBytesPerSec)}/s · W: {formatBytes(d.writeBytesPerSec)}/s</span>
+                    <span className="font-sans text-[10px] text-indigo-400">{isSelected ? 'Selected' : 'Click for I/O graph'}</span>
+                  </div>
                 </div>
-                <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className={`h-full ${d.usedPercent > 85 ? 'bg-rose-500' : d.usedPercent > 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                    style={{ width: `${Math.min(100, d.usedPercent)}%` }}
+              );
+            })}
+          </div>
+
+          {selectedDisk && (
+            <div className="rounded-lg border border-indigo-500/40 bg-white dark:bg-slate-900 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    Disk I/O — <span className="font-mono-metric text-indigo-400">{selectedDisk}</span>
+                  </h3>
+                  {selectedDiskSeries.length > 0 && (() => {
+                    const last = selectedDiskSeries[selectedDiskSeries.length - 1];
+                    return (
+                      <p className="font-mono-metric text-[11px] text-slate-500 mt-0.5">
+                        Read: {formatBytes(last.readBytesPerSec)}/s ({last.readIops.toFixed(1)} IOPS) · Write: {formatBytes(last.writeBytesPerSec)}/s ({last.writeIops.toFixed(1)} IOPS)
+                      </p>
+                    );
+                  })()}
+                </div>
+                <button
+                  onClick={() => setSelectedDisk(null)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" /> Close
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div>
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">Throughput (B/s)</h4>
+                  <EChartBox
+                    height={230}
+                    option={{
+                      tooltip: {
+                        trigger: 'axis',
+                        valueFormatter: (v) => (typeof v === 'number' ? `${formatBytes(v)}/s` : '—'),
+                      },
+                      legend: { bottom: 0, textStyle: { color: axisColor, fontSize: 10 } },
+                      grid: { left: 64, right: 16, top: 14, bottom: 38 },
+                      xAxis: {
+                        type: 'category',
+                        data: selectedDiskSeries.map((x) => new Date(x.recordedAtUtc).toLocaleTimeString()),
+                        axisLabel: { color: axisColor, fontSize: 10 },
+                      },
+                      yAxis: {
+                        type: 'value',
+                        axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => `${formatBytes(v)}/s` },
+                        splitLine: { lineStyle: { color: gridColor } },
+                      },
+                      series: [
+                        {
+                          name: 'Read B/s',
+                          type: 'line',
+                          smooth: true,
+                          showSymbol: false,
+                          data: selectedDiskSeries.map((x) => x.readBytesPerSec),
+                          lineStyle: { color: '#10b981', width: 2 },
+                          areaStyle: { color: 'rgba(16,185,129,0.14)' },
+                        },
+                        {
+                          name: 'Write B/s',
+                          type: 'line',
+                          smooth: true,
+                          showSymbol: false,
+                          data: selectedDiskSeries.map((x) => x.writeBytesPerSec),
+                          lineStyle: { color: '#0ea5e9', width: 2 },
+                          areaStyle: { color: 'rgba(14,165,233,0.14)' },
+                        },
+                      ],
+                    }}
                   />
                 </div>
-                <div className="flex justify-between font-mono-metric text-xs text-slate-500">
-                  <span>{formatBytes(d.usedBytes)} / {formatBytes(d.totalBytes)}</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">{d.usedPercent.toFixed(1)}%</span>
+
+                <div>
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">IOPS</h4>
+                  <EChartBox
+                    height={230}
+                    option={{
+                      tooltip: {
+                        trigger: 'axis',
+                        valueFormatter: (v) => (typeof v === 'number' ? `${v.toFixed(1)} IOPS` : '—'),
+                      },
+                      legend: { bottom: 0, textStyle: { color: axisColor, fontSize: 10 } },
+                      grid: { left: 48, right: 16, top: 14, bottom: 38 },
+                      xAxis: {
+                        type: 'category',
+                        data: selectedDiskSeries.map((x) => new Date(x.recordedAtUtc).toLocaleTimeString()),
+                        axisLabel: { color: axisColor, fontSize: 10 },
+                      },
+                      yAxis: {
+                        type: 'value',
+                        axisLabel: { color: axisColor, fontSize: 10 },
+                        splitLine: { lineStyle: { color: gridColor } },
+                      },
+                      series: [
+                        {
+                          name: 'Read IOPS',
+                          type: 'line',
+                          smooth: true,
+                          showSymbol: false,
+                          data: selectedDiskSeries.map((x) => x.readIops),
+                          lineStyle: { color: '#f59e0b', width: 2 },
+                        },
+                        {
+                          name: 'Write IOPS',
+                          type: 'line',
+                          smooth: true,
+                          showSymbol: false,
+                          data: selectedDiskSeries.map((x) => x.writeIops),
+                          lineStyle: { color: '#f43f5e', width: 2 },
+                        },
+                      ],
+                    }}
+                  />
                 </div>
               </div>
-            );
-          })}
+            </div>
+          )}
         </div>
       )}
 
