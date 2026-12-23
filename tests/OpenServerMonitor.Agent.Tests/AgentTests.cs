@@ -128,4 +128,35 @@ public sealed class AgentTests : IDisposable
         Assert.Equal(SystemLogLevel.Critical, entries[1].Level);
         Assert.Equal("kernel", entries[1].Source);
     }
+
+    [Fact]
+    public void SystemInfoParsers_ParseDpkgRpmAptAndDnfOutputs()
+    {
+        var dpkg = SystemInfoParsers.ParseDpkgQuery("openssl\t3.0.13-0ubuntu3.4\tamd64\ncurl\t8.5.0-2ubuntu10.1\tamd64\n");
+        Assert.Equal(2, dpkg.Count);
+        Assert.Equal("openssl", dpkg[0].Name);
+        Assert.Equal("amd64", dpkg[0].PublisherOrArch);
+
+        var rpm = SystemInfoParsers.ParseRpmQa("bash\t5.2.15-2.el9\tx86_64\n");
+        Assert.Single(rpm);
+        Assert.Equal("bash", rpm[0].Name);
+
+        var apt = SystemInfoParsers.ParseAptUpgradable("""
+            Listing... Done
+            openssl/noble-updates,noble-security 3.0.13-0ubuntu3.5 amd64 [upgradable from: 3.0.13-0ubuntu3.4]
+            """);
+        Assert.Single(apt);
+        Assert.Equal("openssl", apt[0].Name);
+        Assert.Equal("3.0.13-0ubuntu3.4", apt[0].CurrentVersion);
+        Assert.Equal("3.0.13-0ubuntu3.5", apt[0].AvailableVersion);
+        Assert.True(apt[0].IsSecurity);
+
+        var dnf = SystemInfoParsers.ParseDnfCheckUpdate("""
+            Last metadata expiration check: 1:02:03 ago
+            kernel.x86_64    6.8.0-100.el9    baseos
+            """);
+        Assert.Single(dnf);
+        Assert.Equal("kernel.x86_64", dnf[0].Name);
+        Assert.Equal("6.8.0-100.el9", dnf[0].AvailableVersion);
+    }
 }

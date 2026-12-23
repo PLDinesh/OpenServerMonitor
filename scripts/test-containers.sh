@@ -65,6 +65,9 @@ wait_http200 "http://localhost:5200/health" "WebApi"
 wait_http200 "http://localhost:$WEB_PORT/" "Web UI (Nginx)"
 pass "All container health checks passed"
 
+# Ensure admin@localhost matches $ADMIN_PASSWORD even when reusing an existing PostgreSQL volume
+docker exec osm-webapi dotnet openservermonitor-webapi.dll --reset-admin-password --password "$ADMIN_PASSWORD" >/dev/null 2>&1 || true
+
 # 3. End-to-end smoke tests via Nginx reverse proxy
 step "Running live container E2E smoke tests"
 BASE_URL="http://localhost:$WEB_PORT"
@@ -121,6 +124,9 @@ SIZE="$(wc -c <"$TMP_XLSX")"
 rm -f "$TMP_XLSX"
 [[ "$SIZE" -gt 0 ]] || { echo "FAILED: empty .xlsx export" >&2; exit 1; }
 pass "GET /api/v1/servers/{id}/export returned valid .xlsx ($SIZE bytes)"
+
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE_URL/api/v1/servers/$SERVER_ID/system-info" >/dev/null
+pass "GET /api/v1/servers/{id}/system-info returned HTTP 200"
 
 cat <<EOF
 

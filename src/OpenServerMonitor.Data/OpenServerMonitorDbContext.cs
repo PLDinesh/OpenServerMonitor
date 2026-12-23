@@ -17,6 +17,7 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
     public DbSet<UserInvite> UserInvites => Set<UserInvite>();
     public DbSet<SmtpConfiguration> SmtpConfigurations => Set<SmtpConfiguration>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<AgentSystemInventory> AgentSystemInventories => Set<AgentSystemInventory>();
 
     public DbSet<CpuMetric> CpuMetrics => Set<CpuMetric>();
     public DbSet<MemoryMetric> MemoryMetrics => Set<MemoryMetric>();
@@ -87,6 +88,25 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.HasIndex(x => x.OccurredAtUtc);
         });
 
+        modelBuilder.Entity<AgentSystemInventory>(e =>
+        {
+            e.ToTable("agent_system_inventories");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.CpuModel).HasMaxLength(256).IsRequired();
+            e.Property(x => x.OsName).HasMaxLength(256).IsRequired();
+            e.Property(x => x.OsVersion).HasMaxLength(128).IsRequired();
+            e.Property(x => x.KernelVersion).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Architecture).HasMaxLength(64).IsRequired();
+            e.Property(x => x.PackageManager).HasMaxLength(64).IsRequired();
+            e.Property(x => x.InstalledPackagesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.DeployedUpdatesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.PendingUpdatesJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentSystemInventory>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<NotificationLog>(e =>
         {
             e.ToTable("notification_logs");
@@ -137,6 +157,25 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.Property(x => x.TargetId).HasMaxLength(128);
             e.Property(x => x.Details).HasColumnType("text");
             e.HasIndex(x => x.OccurredAtUtc);
+        });
+
+        modelBuilder.Entity<AgentSystemInventory>(e =>
+        {
+            e.ToTable("agent_system_inventories");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.CpuModel).HasMaxLength(256).IsRequired();
+            e.Property(x => x.OsName).HasMaxLength(256).IsRequired();
+            e.Property(x => x.OsVersion).HasMaxLength(128).IsRequired();
+            e.Property(x => x.KernelVersion).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Architecture).HasMaxLength(64).IsRequired();
+            e.Property(x => x.PackageManager).HasMaxLength(64).IsRequired();
+            e.Property(x => x.InstalledPackagesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.DeployedUpdatesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.PendingUpdatesJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentSystemInventory>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // Time-series metric tables (composite PKs include recorded_at_utc for PostgreSQL range partitioning)

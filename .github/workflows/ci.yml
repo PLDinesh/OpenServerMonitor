@@ -57,6 +57,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openservermonitor-web
+          path: publish/web-ui
       - name: Install nfpm
         run: |
           curl -sSL https://github.com/goreleaser/nfpm/releases/download/v2.41.3/nfpm_2.41.3_Linux_x86_64.tar.gz | sudo tar -xz -C /usr/local/bin nfpm
@@ -72,12 +76,16 @@ jobs:
           fi
           dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/agent-$RID"
           dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/manager-$RID"
+          dotnet publish src/OpenServerMonitor.WebApi/OpenServerMonitor.WebApi.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/web-$RID"
           sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${PKG_VERSION}|g" packaging/nfpm-agent.yaml > /tmp/nfpm-agent.yaml
           sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${PKG_VERSION}|g" packaging/nfpm-manager.yaml > /tmp/nfpm-manager.yaml
+          sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${PKG_VERSION}|g" packaging/nfpm-web.yaml > /tmp/nfpm-web.yaml
           nfpm pkg -f /tmp/nfpm-agent.yaml -p deb -t dist/linux/
           nfpm pkg -f /tmp/nfpm-agent.yaml -p rpm -t dist/linux/
           nfpm pkg -f /tmp/nfpm-manager.yaml -p deb -t dist/linux/
           nfpm pkg -f /tmp/nfpm-manager.yaml -p rpm -t dist/linux/
+          nfpm pkg -f /tmp/nfpm-web.yaml -p deb -t dist/linux/
+          nfpm pkg -f /tmp/nfpm-web.yaml -p rpm -t dist/linux/
           (cd dist/linux && sha256sum *.deb *.rpm > "SHA256SUMS-${RID}.txt")
       - uses: actions/upload-artifact@v4
         with:
@@ -93,6 +101,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openservermonitor-web
+          path: publish/web-win-x64/wwwroot
       - name: Publish Win-x64 & Build Inno Setup Installers
         shell: pwsh
         run: |
@@ -102,8 +114,10 @@ jobs:
           }
           dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/agent-win-x64
           dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/manager-win-x64
+          dotnet publish src/OpenServerMonitor.WebApi/OpenServerMonitor.WebApi.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish/web-win-x64
           iscc /DMyAppVersion=$pkgVersion packaging\windows\agent.iss
           iscc /DMyAppVersion=$pkgVersion packaging\windows\manager.iss
+          iscc /DMyAppVersion=$pkgVersion packaging\windows\web.iss
           Get-FileHash dist\windows\*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File dist\windows\SHA256SUMS-win-x64.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
@@ -123,8 +137,8 @@ jobs:
       - name: Combine checksums & create release
         run: |
           mkdir -p release-files
-          find artifacts -type f -exec cp {} release-files/ \;
-          (cd release-files && rm -f SHA256SUMS*.txt && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' \) -exec cp {} release-files/ \;
+          (cd release-files && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
       - uses: softprops/action-gh-release@v2
         with:
           files: release-files/*

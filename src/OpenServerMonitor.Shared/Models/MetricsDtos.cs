@@ -21,6 +21,7 @@ public sealed class MetricBatchDto
     public List<SessionMetricDto> Sessions { get; set; } = [];
     public List<NetworkMetricDto> NetworkInterfaces { get; set; } = [];
     public List<SystemLogEntryDto> SystemLogs { get; set; } = [];
+    public SystemInfoDto? SystemInfo { get; set; }
 }
 
 public sealed class SystemLogEntryDto

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -66,6 +67,35 @@ public sealed class MetricIngestionWorker(
             await conn.OpenAsync(ct);
 
         await MetricBinaryWriter.WriteBatchesAsync(conn, batch, ct);
+
+        // Upsert latest hardware/software/update inventory when present (collected every ~6h)
+        foreach (var env in batch.Where(e => e.Batch.SystemInfo is not null))
+        {
+            var info = env.Batch.SystemInfo!;
+            var existing = await db.AgentSystemInventories.FirstOrDefaultAsync(x => x.AgentId == env.Batch.AgentId, ct);
+            if (existing is null)
+            {
+                existing = new AgentSystemInventory { AgentId = env.Batch.AgentId };
+                db.AgentSystemInventories.Add(existing);
+            }
+            existing.CpuModel = info.CpuModel.Length > 256 ? info.CpuModel[..256] : info.CpuModel;
+            existing.PhysicalCores = info.PhysicalCores;
+            existing.LogicalCores = info.LogicalCores;
+            existing.OsName = info.OsName.Length > 256 ? info.OsName[..256] : info.OsName;
+            existing.OsVersion = info.OsVersion.Length > 128 ? info.OsVersion[..128] : info.OsVersion;
+            existing.KernelVersion = info.KernelVersion.Length > 128 ? info.KernelVersion[..128] : info.KernelVersion;
+            existing.Architecture = info.Architecture.Length > 64 ? info.Architecture[..64] : info.Architecture;
+            existing.UptimeSeconds = info.UptimeSeconds;
+            existing.PackageManager = info.PackageManager.Length > 64 ? info.PackageManager[..64] : info.PackageManager;
+            existing.InstalledPackagesJson = JsonSerializer.Serialize(info.InstalledPackages);
+            existing.DeployedUpdatesJson = JsonSerializer.Serialize(info.DeployedUpdates);
+            existing.PendingUpdatesJson = JsonSerializer.Serialize(info.PendingUpdates);
+            existing.CollectedAtUtc = info.CollectedAtUtc.Kind == DateTimeKind.Utc
+                ? info.CollectedAtUtc
+                : DateTime.SpecifyKind(info.CollectedAtUtc, DateTimeKind.Utc);
+            existing.UpdatedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
 
         foreach (var env in batch)
         {

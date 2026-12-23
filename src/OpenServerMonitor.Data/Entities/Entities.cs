@@ -140,3 +140,23 @@ public sealed class AuditLog
     public string? Details { get; set; }
     public DateTime OccurredAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public sealed class AgentSystemInventory
+{
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public string CpuModel { get; set; } = string.Empty;
+    public int PhysicalCores { get; set; }
+    public int LogicalCores { get; set; }
+    public string OsName { get; set; } = string.Empty;
+    public string OsVersion { get; set; } = string.Empty;
+    public string KernelVersion { get; set; } = string.Empty;
+    public string Architecture { get; set; } = string.Empty;
+    public long UptimeSeconds { get; set; }
+    public string PackageManager { get; set; } = string.Empty;
+    public string InstalledPackagesJson { get; set; } = "[]";
+    public string DeployedUpdatesJson { get; set; } = "[]";
+    public string PendingUpdatesJson { get; set; } = "[]";
+    public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}

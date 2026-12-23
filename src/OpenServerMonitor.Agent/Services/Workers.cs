@@ -16,20 +16,24 @@ namespace OpenServerMonitor.Agent.Services;
 public sealed class MetricCollectionWorker(
     IMetricCollector collector,
     ISystemLogCollector systemLogCollector,
+    ISystemInfoCollector systemInfoCollector,
     ILocalMetricBuffer buffer,
     AwsImdsMetadataProvider awsMetadataProvider,
     AgentRuntimeState runtimeState,
     IOptions<AgentOptions> options,
     ILogger<MetricCollectionWorker> logger) : BackgroundService
 {
+    private DateTime _lastInventoryUtc = DateTime.MinValue;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await buffer.InitializeAsync(stoppingToken);
         var agentId = options.Value.AgentId ?? Guid.Empty;
         var awsMeta = await awsMetadataProvider.GetMetadataAsync(options.Value.EnableAwsMetadata, stoppingToken);
+        var inventoryInterval = TimeSpan.FromMinutes(Math.Max(15, options.Value.InventoryIntervalMinutes));
 
-        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s)",
-            agentId, runtimeState.CollectionIntervalSeconds);
+        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s, InventoryInterval={InvMin}m)",
+            agentId, runtimeState.CollectionIntervalSeconds, inventoryInterval.TotalMinutes);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -40,6 +44,13 @@ public sealed class MetricCollectionWorker(
                 {
                     snapshot.SystemLogs = await systemLogCollector.CollectAsync(runtimeState, buffer, stoppingToken);
                 }
+
+                if (DateTime.UtcNow - _lastInventoryUtc >= inventoryInterval)
+                {
+                    _lastInventoryUtc = DateTime.UtcNow;
+                    snapshot.SystemInfo = await systemInfoCollector.CollectAsync(stoppingToken);
+                }
+
                 await buffer.EnqueueAsync(snapshot, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

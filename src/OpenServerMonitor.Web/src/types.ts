@@ -199,6 +199,45 @@ export interface SystemLogEntry {
   message: string;
 }
 
+export interface InstalledPackage {
+  name: string;
+  version: string;
+  publisherOrArch: string;
+  installDate: string;
+}
+
+export interface DeployedUpdate {
+  hotFixId: string;
+  description: string;
+  installedOn: string;
+  installedBy: string;
+}
+
+export interface PendingUpdate {
+  name: string;
+  currentVersion: string;
+  availableVersion: string;
+  categoryOrRepo: string;
+  isSecurity: boolean;
+}
+
+export interface SystemInfoResponse {
+  available: boolean;
+  cpuModel?: string;
+  physicalCores?: number;
+  logicalCores?: number;
+  osName?: string;
+  osVersion?: string;
+  kernelVersion?: string;
+  architecture?: string;
+  uptimeSeconds?: number;
+  packageManager?: string;
+  collectedAtUtc?: string;
+  installedPackages?: InstalledPackage[];
+  deployedUpdates?: DeployedUpdate[];
+  pendingUpdates?: PendingUpdate[];
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
