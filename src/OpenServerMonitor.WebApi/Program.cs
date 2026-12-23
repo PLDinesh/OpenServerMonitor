@@ -475,6 +475,46 @@ serversApi.MapGet("/{id:guid}/metrics/logs/export", async (
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
 });
 
+// ===== System Info / Inventory (CPU, OS, Kernel, Packages, Updates) =====
+serversApi.MapGet("/{id:guid}/system-info", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var inv = await db.AgentSystemInventories.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    if (inv is null)
+        return Results.Ok(new { available = false });
+
+    var dto = MapInventoryDto(inv);
+    return Results.Ok(new
+    {
+        available = true,
+        dto.CpuModel,
+        dto.PhysicalCores,
+        dto.LogicalCores,
+        dto.OsName,
+        dto.OsVersion,
+        dto.KernelVersion,
+        dto.Architecture,
+        dto.UptimeSeconds,
+        dto.PackageManager,
+        dto.CollectedAtUtc,
+        dto.InstalledPackages,
+        dto.DeployedUpdates,
+        dto.PendingUpdates
+    });
+});
+
+serversApi.MapGet("/{id:guid}/system-info/export", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var inv = await db.AgentSystemInventories.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    var dto = inv is null ? new SystemInfoDto() : MapInventoryDto(inv);
+
+    var bytes = ExcelExportService.BuildSystemInfoWorkbook(agent, dto);
+    var fileName = $"{agent.Hostname}-system-info-{DateTime.UtcNow:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+});
+
 // ===== Excel (.xlsx) Export =====
 serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
@@ -696,6 +736,30 @@ static List<string> ParseList(string? json)
 {
     if (string.IsNullOrWhiteSpace(json)) return [];
     try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; }
+    catch { return []; }
+}
+
+static SystemInfoDto MapInventoryDto(AgentSystemInventory inv) => new()
+{
+    CpuModel = inv.CpuModel,
+    PhysicalCores = inv.PhysicalCores,
+    LogicalCores = inv.LogicalCores,
+    OsName = inv.OsName,
+    OsVersion = inv.OsVersion,
+    KernelVersion = inv.KernelVersion,
+    Architecture = inv.Architecture,
+    UptimeSeconds = inv.UptimeSeconds,
+    PackageManager = inv.PackageManager,
+    CollectedAtUtc = inv.CollectedAtUtc,
+    InstalledPackages = SafeDeserialize<InstalledPackageDto>(inv.InstalledPackagesJson),
+    DeployedUpdates = SafeDeserialize<DeployedUpdateDto>(inv.DeployedUpdatesJson),
+    PendingUpdates = SafeDeserialize<PendingUpdateDto>(inv.PendingUpdatesJson)
+};
+
+static List<T> SafeDeserialize<T>(string? json)
+{
+    if (string.IsNullOrWhiteSpace(json)) return [];
+    try { return JsonSerializer.Deserialize<List<T>>(json) ?? []; }
     catch { return []; }
 }
 

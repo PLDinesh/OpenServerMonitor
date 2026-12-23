@@ -257,6 +257,24 @@ public static class PartitionSqlHelper
             "OccurredAtUtc" timestamp with time zone NOT NULL
         );
         CREATE INDEX IF NOT EXISTS "IX_audit_logs_OccurredAtUtc" ON audit_logs ("OccurredAtUtc");
+
+        CREATE TABLE IF NOT EXISTS agent_system_inventories (
+            "AgentId" uuid PRIMARY KEY REFERENCES agents("Id") ON DELETE CASCADE,
+            "CpuModel" character varying(256) NOT NULL,
+            "PhysicalCores" integer NOT NULL,
+            "LogicalCores" integer NOT NULL,
+            "OsName" character varying(256) NOT NULL,
+            "OsVersion" character varying(128) NOT NULL,
+            "KernelVersion" character varying(128) NOT NULL,
+            "Architecture" character varying(64) NOT NULL,
+            "UptimeSeconds" bigint NOT NULL,
+            "PackageManager" character varying(64) NOT NULL,
+            "InstalledPackagesJson" text NOT NULL,
+            "DeployedUpdatesJson" text NOT NULL,
+            "PendingUpdatesJson" text NOT NULL,
+            "CollectedAtUtc" timestamp with time zone NOT NULL,
+            "UpdatedAtUtc" timestamp with time zone NOT NULL
+        );
         """;
 
     private const string CreatePartitionedMetricTablesSql = """

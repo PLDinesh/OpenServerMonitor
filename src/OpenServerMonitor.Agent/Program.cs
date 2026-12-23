@@ -77,11 +77,13 @@ if (OperatingSystem.IsWindows())
 {
     builder.Services.AddSingleton<IMetricCollector, WindowsMetricCollector>();
     builder.Services.AddSingleton<ISystemLogCollector, WindowsEventLogCollector>();
+    builder.Services.AddSingleton<ISystemInfoCollector, WindowsSystemInfoCollector>();
 }
 else
 {
     builder.Services.AddSingleton<IMetricCollector, LinuxMetricCollector>();
     builder.Services.AddSingleton<ISystemLogCollector, LinuxJournaldLogCollector>();
+    builder.Services.AddSingleton<ISystemInfoCollector, LinuxSystemInfoCollector>();
 }
 
 builder.Services.AddHttpClient<AwsImdsMetadataProvider>();

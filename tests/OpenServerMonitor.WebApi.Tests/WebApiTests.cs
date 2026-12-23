@@ -88,4 +88,34 @@ public sealed class WebApiTests
         Assert.Equal("Service crashed.", ws.Cell(5, 6).GetString());
         Assert.Equal("Warning", ws.Cell(6, 2).GetString());
     }
+
+    [Fact]
+    public void ExcelExportService_BuildSystemInfoWorkbook_ContainsAllFourSheets()
+    {
+        var agent = new Agent { Hostname = "srv-01", DisplayName = "Server 01" };
+        var info = new SystemInfoDto
+        {
+            CpuModel = "AMD EPYC 7R13",
+            LogicalCores = 8,
+            OsName = "Ubuntu 24.04",
+            OsVersion = "24.04",
+            KernelVersion = "6.8.0-45-generic",
+            PackageManager = "dpkg/apt",
+            InstalledPackages = [new InstalledPackageDto { Name = "nginx", Version = "1.24.0", PublisherOrArch = "amd64" }],
+            PendingUpdates = [new PendingUpdateDto { Name = "openssl", CurrentVersion = "3.0.1", AvailableVersion = "3.0.2", IsSecurity = true }],
+            DeployedUpdates = [new DeployedUpdateDto { HotFixId = "KB5034441", Description = "Security Update", InstalledOn = "2026-12-01" }]
+        };
+
+        var bytes = ExcelExportService.BuildSystemInfoWorkbook(agent, info);
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(4, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains("Summary"));
+        Assert.True(wb.Worksheets.Contains("InstalledPackages"));
+        Assert.True(wb.Worksheets.Contains("PendingUpdates"));
+        Assert.True(wb.Worksheets.Contains("DeployedUpdates"));
+        Assert.Equal("nginx", wb.Worksheet("InstalledPackages").Cell(2, 1).GetString());
+        Assert.Equal("Yes", wb.Worksheet("PendingUpdates").Cell(2, 5).GetString());
+    }
 }

@@ -1,5 +1,6 @@
 using ClosedXML.Excel;
 using OpenServerMonitor.Data.Entities;
+using OpenServerMonitor.Shared.Models;
 
 namespace OpenServerMonitor.WebApi.Services;
 
@@ -194,6 +195,69 @@ public static class ExcelExportService
         ws.Columns(1, 5).AdjustToContents();
         ws.Column(6).Width = 90;
         ws.Column(6).Style.Alignment.WrapText = true;
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    public static byte[] BuildSystemInfoWorkbook(Agent agent, SystemInfoDto info)
+    {
+        using var wb = new XLWorkbook();
+
+        var summary = wb.Worksheets.Add("Summary");
+        summary.Cell(1, 1).Value = $"System Inventory — {agent.DisplayName} ({agent.Hostname})";
+        summary.Cell(1, 1).Style.Font.Bold = true;
+        summary.Cell(3, 1).Value = "CPU Model"; summary.Cell(3, 2).Value = info.CpuModel;
+        summary.Cell(4, 1).Value = "Cores (Physical / Logical)"; summary.Cell(4, 2).Value = $"{info.PhysicalCores} / {info.LogicalCores}";
+        summary.Cell(5, 1).Value = "OS Name"; summary.Cell(5, 2).Value = info.OsName;
+        summary.Cell(6, 1).Value = "OS Version / Build"; summary.Cell(6, 2).Value = info.OsVersion;
+        summary.Cell(7, 1).Value = "Kernel Version"; summary.Cell(7, 2).Value = info.KernelVersion;
+        summary.Cell(8, 1).Value = "Architecture"; summary.Cell(8, 2).Value = info.Architecture;
+        summary.Cell(9, 1).Value = "Package Manager"; summary.Cell(9, 2).Value = info.PackageManager;
+        summary.Cell(10, 1).Value = "Uptime (Seconds)"; summary.Cell(10, 2).Value = info.UptimeSeconds;
+        summary.Cell(11, 1).Value = "Collected At (UTC)"; summary.Cell(11, 2).Value = info.CollectedAtUtc.ToString("u");
+        summary.Columns().AdjustToContents();
+
+        var wsPkg = wb.Worksheets.Add("InstalledPackages");
+        WriteHeaders(wsPkg, "Name", "Version", "Publisher / Arch", "Install Date");
+        for (var i = 0; i < info.InstalledPackages.Count; i++)
+        {
+            var r = i + 2;
+            var p = info.InstalledPackages[i];
+            wsPkg.Cell(r, 1).Value = p.Name;
+            wsPkg.Cell(r, 2).Value = p.Version;
+            wsPkg.Cell(r, 3).Value = p.PublisherOrArch;
+            wsPkg.Cell(r, 4).Value = p.InstallDate;
+        }
+        wsPkg.Columns().AdjustToContents();
+
+        var wsPending = wb.Worksheets.Add("PendingUpdates");
+        WriteHeaders(wsPending, "Name", "Current Version", "Available Version", "Category / Repo", "Security");
+        for (var i = 0; i < info.PendingUpdates.Count; i++)
+        {
+            var r = i + 2;
+            var u = info.PendingUpdates[i];
+            wsPending.Cell(r, 1).Value = u.Name;
+            wsPending.Cell(r, 2).Value = u.CurrentVersion;
+            wsPending.Cell(r, 3).Value = u.AvailableVersion;
+            wsPending.Cell(r, 4).Value = u.CategoryOrRepo;
+            wsPending.Cell(r, 5).Value = u.IsSecurity ? "Yes" : "No";
+        }
+        wsPending.Columns().AdjustToContents();
+
+        var wsDeployed = wb.Worksheets.Add("DeployedUpdates");
+        WriteHeaders(wsDeployed, "HotFix ID", "Description", "Installed On", "Installed By");
+        for (var i = 0; i < info.DeployedUpdates.Count; i++)
+        {
+            var r = i + 2;
+            var d = info.DeployedUpdates[i];
+            wsDeployed.Cell(r, 1).Value = d.HotFixId;
+            wsDeployed.Cell(r, 2).Value = d.Description;
+            wsDeployed.Cell(r, 3).Value = d.InstalledOn;
+            wsDeployed.Cell(r, 4).Value = d.InstalledBy;
+        }
+        wsDeployed.Columns().AdjustToContents();
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);

@@ -93,6 +93,9 @@ try {
     Wait-Http200 "http://localhost:$WebPort/" "Web UI (Nginx)"
     Assert-Check $true "All container health checks passed"
 
+    # Ensure admin@localhost matches $AdminPassword even when reusing an existing PostgreSQL volume
+    docker exec osm-webapi dotnet openservermonitor-webapi.dll --reset-admin-password --password $AdminPassword *> $null
+
     # 3. End-to-end smoke tests via Nginx reverse proxy
     Write-Step "Running live container E2E smoke tests"
     $BaseUrl = "http://localhost:$WebPort"
@@ -142,6 +145,9 @@ try {
 
     $exportResp = Invoke-WebRequest -Method Get -Uri "$BaseUrl/api/v1/servers/$($createdServer.id)/export?format=xlsx" -Headers $headers -UseBasicParsing
     Assert-Check ($exportResp.StatusCode -eq 200 -and $exportResp.RawContentLength -gt 0) "GET /api/v1/servers/{id}/export returned valid .xlsx ($($exportResp.RawContentLength) bytes)"
+
+    $sysInfoResp = Invoke-WebRequest -Method Get -Uri "$BaseUrl/api/v1/servers/$($createdServer.id)/system-info" -Headers $headers -UseBasicParsing
+    Assert-Check ($sysInfoResp.StatusCode -eq 200) "GET /api/v1/servers/{id}/system-info returned HTTP 200"
 
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Green
