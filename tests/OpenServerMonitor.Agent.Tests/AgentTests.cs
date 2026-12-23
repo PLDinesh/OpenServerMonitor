@@ -159,4 +159,229 @@ public sealed class AgentTests : IDisposable
         Assert.Equal("kernel.x86_64", dnf[0].Name);
         Assert.Equal("6.8.0-100.el9", dnf[0].AvailableVersion);
     }
+
+    [Theory]
+    [InlineData("NVMe", "SSD", "NVMe SSD")]
+    [InlineData("SATA", "SSD", "SATA SSD")]
+    [InlineData("SATA", "HDD", "SATA HDD")]
+    [InlineData("SAS", "HDD", "SAS HDD")]
+    [InlineData("SD", "SDCard", "SD Card")]
+    [InlineData("MMC", "SDCard", "SD Card")]
+    [InlineData("USB", "SSD", "USB SSD")]
+    [InlineData("USB", "HDD", "USB HDD")]
+    [InlineData("USB", "Unknown", "USB Drive")]
+    [InlineData("Virtual", "Virtual", "Virtual Disk")]
+    public void DiskHealthParsers_FormatMediumLabel_ClassifiesCorrectly(string bus, string media, string expected)
+    {
+        Assert.Equal(expected, DiskHealthParsers.FormatMediumLabel(bus, media));
+    }
+
+    [Fact]
+    public void DiskHealthParsers_ParseWindowsStorageJson_ExtractsMetricsAndMountPoints()
+    {
+        var now = DateTime.UtcNow;
+        var json = """
+            [
+              {
+                "DeviceId": "0",
+                "FriendlyName": "Samsung SSD 980 PRO 1TB",
+                "SerialNumber": "S5GXNX0R",
+                "FirmwareVersion": "5B2QGXA7",
+                "Size": 1000204886016,
+                "BusType": "NVMe",
+                "MediaType": "SSD",
+                "HealthStatus": "Healthy",
+                "Wear": 12,
+                "Temperature": 38,
+                "PowerOnHours": 1420,
+                "ReadErrorsUncorrected": 0,
+                "WriteErrorsUncorrected": 0,
+                "MountPoints": ["C:\\"]
+              },
+              {
+                "DeviceId": "1",
+                "FriendlyName": "WDC WD40EFAX",
+                "SerialNumber": "WD-WCC123",
+                "FirmwareVersion": "82.00A82",
+                "Size": 4000787030016,
+                "BusType": "SATA",
+                "MediaType": "HDD",
+                "HealthStatus": "Warning",
+                "Wear": null,
+                "Temperature": 33,
+                "PowerOnHours": 9000,
+                "ReadErrorsUncorrected": 1,
+                "WriteErrorsUncorrected": 0,
+                "MountPoints": ["D:\\", "E:\\"]
+              }
+            ]
+            """;
+
+        var disks = DiskHealthParsers.ParseWindowsStorageJson(json, now);
+        Assert.Equal(2, disks.Count);
+
+        Assert.Equal("PhysicalDrive0", disks[0].DeviceId);
+        Assert.Equal("NVMe SSD", disks[0].MediumLabel);
+        Assert.Equal(88.0, disks[0].LifeRemainingPercent);
+        Assert.Equal(38, disks[0].TemperatureC);
+        Assert.Equal("Healthy", disks[0].HealthStatus);
+        Assert.True(disks[0].SmartSupported);
+        Assert.Contains("C:\\", disks[0].MountPoints);
+
+        Assert.Equal("SATA HDD", disks[1].MediumLabel);
+        Assert.Null(disks[1].LifeRemainingPercent);
+        Assert.Equal("Warning", disks[1].HealthStatus);
+        Assert.Equal(1, disks[1].MediaErrors);
+        Assert.Equal(2, disks[1].MountPoints.Count);
+    }
+
+    [Fact]
+    public void DiskHealthParsers_ParseLsblkJson_ClassifiesNvmeSataSdCardAndVirtual()
+    {
+        var now = DateTime.UtcNow;
+        var json = """
+            {
+              "blockdevices": [
+                {
+                  "name": "nvme0n1",
+                  "type": "disk",
+                  "model": "SAMSUNG MZVL21T0",
+                  "serial": "S64G",
+                  "size": 1024209543168,
+                  "rota": false,
+                  "tran": "nvme",
+                  "subsystems": "block:nvme:pci",
+                  "mountpoints": [null],
+                  "children": [
+                    { "name": "nvme0n1p1", "type": "part", "mountpoints": ["/boot"] },
+                    { "name": "nvme0n1p2", "type": "part", "mountpoints": ["/"] }
+                  ]
+                },
+                {
+                  "name": "sda",
+                  "type": "disk",
+                  "model": "ST4000VN008",
+                  "size": 4000787030016,
+                  "rota": true,
+                  "tran": "sata",
+                  "subsystems": "block:scsi:pci",
+                  "mountpoint": "/data"
+                },
+                {
+                  "name": "mmcblk0",
+                  "type": "disk",
+                  "model": "SD64G",
+                  "size": 63864569856,
+                  "rota": false,
+                  "tran": null,
+                  "subsystems": "block:mmc:mmc_host:pci",
+                  "mountpoints": [null]
+                },
+                {
+                  "name": "vda",
+                  "type": "disk",
+                  "size": 53687091200,
+                  "rota": false,
+                  "tran": null,
+                  "subsystems": "block:virtio:pci",
+                  "mountpoints": ["/mnt/virt"]
+                },
+                {
+                  "name": "loop0",
+                  "type": "loop",
+                  "size": 102400
+                }
+              ]
+            }
+            """;
+
+        var disks = DiskHealthParsers.ParseLsblkJson(json, now);
+        Assert.Equal(4, disks.Count);
+        Assert.Equal("NVMe SSD", disks[0].MediumLabel);
+        Assert.Equal(["/", "/boot"], disks[0].MountPoints);
+        Assert.Equal("SATA HDD", disks[1].MediumLabel);
+        Assert.Equal(["/data"], disks[1].MountPoints);
+        Assert.Equal("SD Card", disks[2].MediumLabel);
+        Assert.Equal("Virtual Disk", disks[3].MediumLabel);
+    }
+
+    [Fact]
+    public void DiskHealthParsers_ApplySmartctlJson_HandlesNvmeAndAta()
+    {
+        var nvmeDisk = new PhysicalDiskHealthDto { DeviceId = "/dev/nvme0n1", BusType = "NVMe", MediaType = "SSD", DataSource = "lsblk" };
+        var nvmeSmart = """
+            {
+              "smart_status": { "passed": true },
+              "nvme_smart_health_information_log": {
+                "critical_warning": 0,
+                "temperature": 41,
+                "available_spare": 100,
+                "percentage_used": 7,
+                "data_units_read": 1000,
+                "data_units_written": 2000,
+                "power_cycles": 55,
+                "power_on_hours": 1234,
+                "media_errors": 0
+              }
+            }
+            """;
+        Assert.True(DiskHealthParsers.ApplySmartctlJson(nvmeDisk, nvmeSmart));
+        Assert.True(nvmeDisk.SmartSupported);
+        Assert.Equal("Healthy", nvmeDisk.HealthStatus);
+        Assert.Equal(93.0, nvmeDisk.LifeRemainingPercent);
+        Assert.Equal(100.0, nvmeDisk.AvailableSparePercent);
+        Assert.Equal(2000L * 512_000L, nvmeDisk.TotalBytesWritten);
+        Assert.Equal(1000L * 512_000L, nvmeDisk.TotalBytesRead);
+        Assert.Equal(41, nvmeDisk.TemperatureC);
+        Assert.Equal(1234, nvmeDisk.PowerOnHours);
+        Assert.Equal(55, nvmeDisk.PowerCycleCount);
+        Assert.Equal("lsblk+smartctl", nvmeDisk.DataSource);
+
+        var sataDisk = new PhysicalDiskHealthDto { DeviceId = "/dev/sda", BusType = "SATA", MediaType = "SSD", DataSource = "lsblk" };
+        var ataSmart = """
+            {
+              "smart_status": { "passed": true },
+              "temperature": { "current": 35 },
+              "power_on_time": { "hours": 500 },
+              "power_cycle_count": 20,
+              "ata_smart_attributes": {
+                "table": [
+                  { "id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "raw": { "value": 2 } },
+                  { "id": 197, "name": "Current_Pending_Sector", "value": 100, "raw": { "value": 0 } },
+                  { "id": 231, "name": "SSD_Life_Left", "value": 85, "raw": { "value": 15 } },
+                  { "id": 241, "name": "Total_LBAs_Written", "value": 100, "raw": { "value": 1000000 } }
+                ]
+              }
+            }
+            """;
+        Assert.True(DiskHealthParsers.ApplySmartctlJson(sataDisk, ataSmart));
+        Assert.Equal(85.0, sataDisk.LifeRemainingPercent);
+        Assert.Equal(1_000_000L * 512L, sataDisk.TotalBytesWritten);
+        Assert.Equal(2, sataDisk.ReallocatedSectors);
+        Assert.Equal("Warning", sataDisk.HealthStatus); // Reallocated sectors > 0 downgrades Healthy -> Warning
+    }
+
+    [Fact]
+    public void DiskHealthParsers_ApplyNvmeSmartLogJson_ConvertsKelvinAndComputesTbw()
+    {
+        var disk = new PhysicalDiskHealthDto { DeviceId = "/dev/nvme0n1", BusType = "NVMe", MediaType = "SSD", DataSource = "lsblk" };
+        var nvmeJson = """
+            {
+              "critical_warning": 0,
+              "temperature": 313,
+              "avail_spare": 100,
+              "percent_used": 10,
+              "data_units_read": 500,
+              "data_units_written": 1000,
+              "power_cycles": 12,
+              "power_on_hours": 300,
+              "media_errors": 0
+            }
+            """;
+        Assert.True(DiskHealthParsers.ApplyNvmeSmartLogJson(disk, nvmeJson));
+        Assert.Equal(90.0, disk.LifeRemainingPercent);
+        Assert.Equal(Math.Round(313 - 273.15, 1), disk.TemperatureC);
+        Assert.Equal(1000L * 512_000L, disk.TotalBytesWritten);
+        Assert.Equal("lsblk+nvme-cli", disk.DataSource);
+    }
 }

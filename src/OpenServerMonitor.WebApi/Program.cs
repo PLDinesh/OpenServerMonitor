@@ -531,6 +531,31 @@ serversApi.MapGet("/{id:guid}/system-info/export", async (Guid id, OpenServerMon
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
 });
 
+// ===== Physical Disk Medium Type & S.M.A.R.T. Health =====
+serversApi.MapGet("/{id:guid}/disk-health", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var row = await db.AgentDiskHealths.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    if (row is null)
+        return Results.Ok(new { available = false, disks = Array.Empty<PhysicalDiskHealthDto>() });
+
+    List<PhysicalDiskHealthDto> disks;
+    try
+    {
+        disks = JsonSerializer.Deserialize<List<PhysicalDiskHealthDto>>(row.DisksJson) ?? [];
+    }
+    catch
+    {
+        disks = [];
+    }
+
+    return Results.Ok(new
+    {
+        available = true,
+        collectedAtUtc = row.CollectedAtUtc,
+        disks
+    });
+});
+
 // ===== Excel (.xlsx) Export =====
 serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
@@ -547,7 +572,15 @@ serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime?
     var procs = await GetLatestProcessesAsync(db, id, fromUtc, toUtc, ct);
     var sess = await GetLatestSessionsAsync(db, id, fromUtc, toUtc, ct);
 
-    var bytes = ExcelExportService.BuildServerReportWorkbook(agent, fromUtc, toUtc, cpu, mem, disks, net, procs, sess);
+    List<PhysicalDiskHealthDto>? diskHealth = null;
+    var dhRow = await db.AgentDiskHealths.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    if (dhRow is not null)
+    {
+        try { diskHealth = JsonSerializer.Deserialize<List<PhysicalDiskHealthDto>>(dhRow.DisksJson); }
+        catch { diskHealth = null; }
+    }
+
+    var bytes = ExcelExportService.BuildServerReportWorkbook(agent, fromUtc, toUtc, cpu, mem, disks, net, procs, sess, diskHealth);
     var fileName = $"{agent.Hostname}-{fromUtc:yyyyMMdd}-{toUtc:yyyyMMdd}.xlsx";
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
 });

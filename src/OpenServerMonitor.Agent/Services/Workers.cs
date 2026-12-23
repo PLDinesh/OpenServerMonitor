@@ -17,6 +17,7 @@ public sealed class MetricCollectionWorker(
     IMetricCollector collector,
     ISystemLogCollector systemLogCollector,
     ISystemInfoCollector systemInfoCollector,
+    IDiskHealthCollector diskHealthCollector,
     ILocalMetricBuffer buffer,
     AwsImdsMetadataProvider awsMetadataProvider,
     AgentRuntimeState runtimeState,
@@ -24,6 +25,7 @@ public sealed class MetricCollectionWorker(
     ILogger<MetricCollectionWorker> logger) : BackgroundService
 {
     private DateTime _lastInventoryUtc = DateTime.MinValue;
+    private DateTime _lastDiskHealthUtc = DateTime.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -31,9 +33,10 @@ public sealed class MetricCollectionWorker(
         var agentId = options.Value.AgentId ?? Guid.Empty;
         var awsMeta = await awsMetadataProvider.GetMetadataAsync(options.Value.EnableAwsMetadata, stoppingToken);
         var inventoryInterval = TimeSpan.FromMinutes(Math.Max(15, options.Value.InventoryIntervalMinutes));
+        var diskHealthInterval = TimeSpan.FromMinutes(Math.Max(5, options.Value.DiskHealthIntervalMinutes));
 
-        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s, InventoryInterval={InvMin}m)",
-            agentId, runtimeState.CollectionIntervalSeconds, inventoryInterval.TotalMinutes);
+        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s, InventoryInterval={InvMin}m, DiskHealthInterval={DhMin}m)",
+            agentId, runtimeState.CollectionIntervalSeconds, inventoryInterval.TotalMinutes, diskHealthInterval.TotalMinutes);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -49,6 +52,12 @@ public sealed class MetricCollectionWorker(
                 {
                     _lastInventoryUtc = DateTime.UtcNow;
                     snapshot.SystemInfo = await systemInfoCollector.CollectAsync(stoppingToken);
+                }
+
+                if (DateTime.UtcNow - _lastDiskHealthUtc >= diskHealthInterval)
+                {
+                    _lastDiskHealthUtc = DateTime.UtcNow;
+                    snapshot.PhysicalDisks = await diskHealthCollector.CollectAsync(stoppingToken);
                 }
 
                 await buffer.EnqueueAsync(snapshot, stoppingToken);

@@ -118,4 +118,46 @@ public sealed class WebApiTests
         Assert.Equal("nginx", wb.Worksheet("InstalledPackages").Cell(2, 1).GetString());
         Assert.Equal("Yes", wb.Worksheet("PendingUpdates").Cell(2, 5).GetString());
     }
+
+    [Fact]
+    public void ExcelExportService_IncludesDiskHealthSheet_WhenProvided()
+    {
+        var agent = new Agent { Hostname = "srv-01", DisplayName = "Server 01" };
+        var now = DateTime.UtcNow;
+        var diskHealth = new List<PhysicalDiskHealthDto>
+        {
+            new()
+            {
+                DeviceId = "/dev/nvme0n1",
+                Model = "Samsung 980 PRO",
+                BusType = "NVMe",
+                MediaType = "SSD",
+                MediumLabel = "NVMe SSD",
+                SizeBytes = 1_000_204_886_016,
+                MountPoints = ["/"],
+                SmartSupported = true,
+                HealthStatus = "Healthy",
+                LifeRemainingPercent = 94.5,
+                TemperatureC = 39,
+                TotalBytesWritten = 10_737_418_240_000,
+                TotalBytesRead = 21_474_836_480_000,
+                PowerOnHours = 1200,
+                DataSource = "lsblk+smartctl",
+                CollectedAtUtc = now
+            }
+        };
+
+        var bytes = ExcelExportService.BuildServerReportWorkbook(
+            agent, now.AddHours(-1), now, [], [], [], [], [], [], diskHealth);
+
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(8, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains("DiskHealth"));
+        var ws = wb.Worksheet("DiskHealth");
+        Assert.Equal("NVMe SSD", ws.Cell(2, 3).GetString());
+        Assert.Equal("Healthy", ws.Cell(2, 7).GetString());
+        Assert.Equal(94.5, ws.Cell(2, 8).GetDouble());
+    }
 }

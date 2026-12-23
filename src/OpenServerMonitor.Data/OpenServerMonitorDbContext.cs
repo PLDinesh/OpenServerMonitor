@@ -18,6 +18,7 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
     public DbSet<SmtpConfiguration> SmtpConfigurations => Set<SmtpConfiguration>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<AgentSystemInventory> AgentSystemInventories => Set<AgentSystemInventory>();
+    public DbSet<AgentDiskHealth> AgentDiskHealths => Set<AgentDiskHealth>();
 
     public DbSet<CpuMetric> CpuMetrics => Set<CpuMetric>();
     public DbSet<MemoryMetric> MemoryMetrics => Set<MemoryMetric>();
@@ -107,6 +108,17 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<AgentDiskHealth>(e =>
+        {
+            e.ToTable("agent_disk_health");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.DisksJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentDiskHealth>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<NotificationLog>(e =>
         {
             e.ToTable("notification_logs");
@@ -175,6 +187,17 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.HasOne(x => x.Agent)
                 .WithOne()
                 .HasForeignKey<AgentSystemInventory>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AgentDiskHealth>(e =>
+        {
+            e.ToTable("agent_disk_health");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.DisksJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentDiskHealth>(x => x.AgentId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

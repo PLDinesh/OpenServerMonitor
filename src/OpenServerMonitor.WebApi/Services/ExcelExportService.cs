@@ -15,7 +15,8 @@ public static class ExcelExportService
         IReadOnlyList<DiskMetric> disks,
         IReadOnlyList<NetworkMetric> network,
         IReadOnlyList<ProcessMetric> processes,
-        IReadOnlyList<SessionMetric> sessions)
+        IReadOnlyList<SessionMetric> sessions,
+        IReadOnlyList<PhysicalDiskHealthDto>? diskHealth = null)
     {
         using var wb = new XLWorkbook();
 
@@ -147,6 +148,40 @@ public static class ExcelExportService
             wsSess.Cell(r, 6).Value = s.State;
         }
         wsSess.Columns().AdjustToContents();
+
+        if (diskHealth is { Count: > 0 })
+        {
+            var wsDh = wb.Worksheets.Add("DiskHealth");
+            WriteHeaders(
+                wsDh,
+                "DeviceId", "Model", "MediumType", "BusType", "SizeGB", "MountPoints",
+                "HealthStatus", "LifeRemaining%", "TemperatureC", "BytesWrittenGB",
+                "BytesReadGB", "PowerOnHours", "PowerCycles", "ReallocatedSectors",
+                "PendingSectors", "MediaErrors", "DataSource");
+            for (var i = 0; i < diskHealth.Count; i++)
+            {
+                var r = i + 2;
+                var d = diskHealth[i];
+                wsDh.Cell(r, 1).Value = d.DeviceId;
+                wsDh.Cell(r, 2).Value = d.Model;
+                wsDh.Cell(r, 3).Value = d.MediumLabel;
+                wsDh.Cell(r, 4).Value = d.BusType;
+                wsDh.Cell(r, 5).Value = Math.Round(d.SizeBytes / 1_073_741_824.0, 2);
+                wsDh.Cell(r, 6).Value = string.Join(", ", d.MountPoints);
+                wsDh.Cell(r, 7).Value = d.HealthStatus;
+                if (d.LifeRemainingPercent.HasValue) wsDh.Cell(r, 8).Value = d.LifeRemainingPercent.Value;
+                if (d.TemperatureC.HasValue) wsDh.Cell(r, 9).Value = d.TemperatureC.Value;
+                if (d.TotalBytesWritten.HasValue) wsDh.Cell(r, 10).Value = Math.Round(d.TotalBytesWritten.Value / 1_073_741_824.0, 2);
+                if (d.TotalBytesRead.HasValue) wsDh.Cell(r, 11).Value = Math.Round(d.TotalBytesRead.Value / 1_073_741_824.0, 2);
+                if (d.PowerOnHours.HasValue) wsDh.Cell(r, 12).Value = d.PowerOnHours.Value;
+                if (d.PowerCycleCount.HasValue) wsDh.Cell(r, 13).Value = d.PowerCycleCount.Value;
+                if (d.ReallocatedSectors.HasValue) wsDh.Cell(r, 14).Value = d.ReallocatedSectors.Value;
+                if (d.PendingSectors.HasValue) wsDh.Cell(r, 15).Value = d.PendingSectors.Value;
+                if (d.MediaErrors.HasValue) wsDh.Cell(r, 16).Value = d.MediaErrors.Value;
+                wsDh.Cell(r, 17).Value = d.DataSource;
+            }
+            wsDh.Columns().AdjustToContents();
+        }
 
         using var ms = new MemoryStream();
         wb.SaveAs(ms);

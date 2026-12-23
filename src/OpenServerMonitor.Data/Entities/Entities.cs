@@ -160,3 +160,12 @@ public sealed class AgentSystemInventory
     public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public sealed class AgentDiskHealth
+{
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public string DisksJson { get; set; } = "[]";
+    public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}

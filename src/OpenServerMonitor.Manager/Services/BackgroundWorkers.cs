@@ -97,6 +97,25 @@ public sealed class MetricIngestionWorker(
             await db.SaveChangesAsync(ct);
         }
 
+        // Upsert latest physical disk medium types & S.M.A.R.T. health when present (collected every ~15m)
+        foreach (var env in batch.Where(e => e.Batch.PhysicalDisks is not null))
+        {
+            var disks = env.Batch.PhysicalDisks!;
+            var existing = await db.AgentDiskHealths.FirstOrDefaultAsync(x => x.AgentId == env.Batch.AgentId, ct);
+            if (existing is null)
+            {
+                existing = new AgentDiskHealth { AgentId = env.Batch.AgentId };
+                db.AgentDiskHealths.Add(existing);
+            }
+            existing.DisksJson = JsonSerializer.Serialize(disks);
+            var collected = disks.Count > 0 ? disks[0].CollectedAtUtc : env.Batch.RecordedAtUtc;
+            existing.CollectedAtUtc = collected.Kind == DateTimeKind.Utc
+                ? collected
+                : DateTime.SpecifyKind(collected, DateTimeKind.Utc);
+            existing.UpdatedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+
         foreach (var env in batch)
         {
             var candidates = AlertEvaluationRules.Evaluate(env);

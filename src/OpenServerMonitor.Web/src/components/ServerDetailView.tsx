@@ -7,9 +7,11 @@ import { SystemInfoTab } from './SystemInfoTab';
 import {
   formatBytes,
   type CpuMetric,
+  type DiskHealthResponse,
   type DiskMetric,
   type MemoryMetric,
   type NetworkMetric,
+  type PhysicalDiskHealth,
   type ProcessMetric,
   type ServerDetail,
   type SessionMetric,
@@ -46,6 +48,44 @@ function getInterfaceColor(name: string, index: number): string {
   return `hsl(${hue}, 72%, 58%)`;
 }
 
+function mediumBadgeClass(mediumLabel: string): string {
+  const m = mediumLabel.toLowerCase();
+  if (m.includes('nvme')) return 'bg-violet-500/15 text-violet-400 border-violet-500/30';
+  if (m.includes('ssd')) return 'bg-sky-500/15 text-sky-400 border-sky-500/30';
+  if (m.includes('hdd')) return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+  if (m.includes('sd card')) return 'bg-teal-500/15 text-teal-400 border-teal-500/30';
+  if (m.includes('usb')) return 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
+  if (m.includes('virtual')) return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+  return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+}
+
+function diskHealthBadgeClass(status: string): string {
+  switch (status) {
+    case 'Healthy':
+      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+    case 'Warning':
+      return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+    case 'Critical':
+      return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+    default:
+      return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+  }
+}
+
+function normalizeMountPoint(mp: string): string {
+  const trimmed = mp.trim().toLowerCase();
+  if (trimmed.length > 1 && (trimmed.endsWith('\\') || trimmed.endsWith('/'))) {
+    return trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+function formatPowerOnHours(hours?: number | null): string {
+  if (hours == null) return '—';
+  const days = Math.floor(hours / 24);
+  return `${hours.toLocaleString()} h (${days}d)`;
+}
+
 interface ServerDetailViewProps {
   serverId: string;
   rangeMinutes: number;
@@ -63,6 +103,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
   const [processes, setProcesses] = useState<ProcessMetric[]>([]);
   const [sessions, setSessions] = useState<SessionMetric[]>([]);
   const [network, setNetwork] = useState<NetworkMetric[]>([]);
+  const [diskHealth, setDiskHealth] = useState<DiskHealthResponse | null>(null);
   const [procQuery, setProcQuery] = useState('');
   const [procSort, setProcSort] = useState<'cpuPercent' | 'workingSetBytes' | 'privateBytes'>('cpuPercent');
   const [activeNicsOnly, setActiveNicsOnly] = useState(true);
@@ -77,7 +118,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
 
     async function load() {
       try {
-        const [d, c, m, dk, pr, ss, nw] = await Promise.all([
+        const [d, c, m, dk, pr, ss, nw, dh] = await Promise.all([
           apiFetch<ServerDetail>(`/api/v1/servers/${serverId}`),
           apiFetch<CpuMetric[]>(`/api/v1/servers/${serverId}/metrics/cpu?${qs}`),
           apiFetch<MemoryMetric[]>(`/api/v1/servers/${serverId}/metrics/memory?${qs}`),
@@ -85,6 +126,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
           apiFetch<ProcessMetric[]>(`/api/v1/servers/${serverId}/metrics/processes?${qs}`),
           apiFetch<SessionMetric[]>(`/api/v1/servers/${serverId}/metrics/sessions?${qs}`),
           apiFetch<NetworkMetric[]>(`/api/v1/servers/${serverId}/metrics/network?${qs}`),
+          apiFetch<DiskHealthResponse>(`/api/v1/servers/${serverId}/disk-health`).catch(() => null),
         ]);
         if (!active) return;
         setDetail(d);
@@ -94,6 +136,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
         setProcesses(pr);
         setSessions(ss);
         setNetwork(nw);
+        if (dh) setDiskHealth(dh);
       } catch {
         // transient fetch error
       }
@@ -135,6 +178,16 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     }
     return Array.from(map.values());
   }, [disks]);
+
+  const diskHealthByMount = useMemo(() => {
+    const map = new Map<string, PhysicalDiskHealth>();
+    for (const pd of diskHealth?.disks ?? []) {
+      for (const mp of pd.mountPoints ?? []) {
+        map.set(normalizeMountPoint(mp), pd);
+      }
+    }
+    return map;
+  }, [diskHealth]);
 
   const selectedDiskSeries = useMemo(() => {
     if (!selectedDisk) return [];
@@ -555,6 +608,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
             {latestDisks.map((d) => {
               const isExcluded = (detail?.excludedDisks ?? []).some((x) => x.toLowerCase() === d.mountPoint.toLowerCase());
               const isSelected = selectedDisk === d.mountPoint;
+              const phys = diskHealthByMount.get(normalizeMountPoint(d.mountPoint));
               return (
                 <div
                   key={d.mountPoint}
@@ -565,10 +619,27 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono-metric font-semibold text-sm">{d.mountPoint}</span>
-                      <span className="ml-2 text-xs text-slate-500">{d.filesystem}</span>
+                      <span className="text-xs text-slate-500">{d.filesystem}</span>
+                      {phys && (
+                        <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${mediumBadgeClass(phys.mediumLabel)}`}>
+                          {phys.mediumLabel}
+                        </span>
+                      )}
+                      {phys?.temperatureC != null && (
+                        <span className="font-mono-metric text-[10px] text-slate-400">
+                          {phys.temperatureC.toFixed(0)}°C
+                        </span>
+                      )}
+                      {phys?.lifeRemainingPercent != null && (
+                        <span className={`font-mono-metric text-[10px] ${
+                          phys.lifeRemainingPercent <= 15 ? 'text-rose-400' : phys.lifeRemainingPercent <= 30 ? 'text-amber-400' : 'text-emerald-400'
+                        }`}>
+                          {phys.lifeRemainingPercent.toFixed(0)}% life
+                        </span>
+                      )}
                     </div>
                     {canEdit && (
                       <button
@@ -721,6 +792,130 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
               </div>
             </div>
           )}
+
+          {/* Physical Disks & S.M.A.R.T. Health */}
+          <div className="space-y-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Physical Disks &amp; S.M.A.R.T. Health ({diskHealth?.disks.length ?? 0})
+              </h3>
+              {diskHealth?.collectedAtUtc && (
+                <span className="font-mono-metric text-[11px] text-slate-500">
+                  Updated {new Date(diskHealth.collectedAtUtc).toLocaleString()}
+                </span>
+              )}
+            </div>
+
+            {!diskHealth?.available || diskHealth.disks.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs text-slate-500">
+                Physical disk medium type and S.M.A.R.T. health data has not been reported yet. The agent collects this read-only snapshot on startup and every 15 minutes.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {diskHealth.disks.map((pd) => {
+                  const life = pd.lifeRemainingPercent;
+                  const errTotal = (pd.reallocatedSectors ?? 0) + (pd.pendingSectors ?? 0) + (pd.mediaErrors ?? 0);
+                  return (
+                    <div
+                      key={pd.deviceId}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm truncate">{pd.model || pd.deviceId}</span>
+                            <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${mediumBadgeClass(pd.mediumLabel)}`}>
+                              {pd.mediumLabel}
+                            </span>
+                          </div>
+                          <div className="font-mono-metric text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>{pd.deviceId}</span>
+                            {pd.sizeBytes > 0 && <span>· {formatBytes(pd.sizeBytes)}</span>}
+                            {pd.serialNumber && <span>· S/N {pd.serialNumber}</span>}
+                            {pd.firmwareVersion && <span>· FW {pd.firmwareVersion}</span>}
+                          </div>
+                        </div>
+                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${diskHealthBadgeClass(pd.healthStatus)}`}>
+                          {pd.healthStatus}
+                        </span>
+                      </div>
+
+                      {pd.mountPoints.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500">Mounts:</span>
+                          {pd.mountPoints.map((mp) => (
+                            <span
+                              key={mp}
+                              className="font-mono-metric rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px]"
+                            >
+                              {mp}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {life != null && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-500">Life Remaining</span>
+                            <span className={`font-mono-metric font-semibold ${
+                              life <= 15 ? 'text-rose-400' : life <= 30 ? 'text-amber-400' : 'text-emerald-400'
+                            }`}>
+                              {life.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full ${life <= 15 ? 'bg-rose-500' : life <= 30 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                              style={{ width: `${Math.min(100, Math.max(0, life))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-metric text-xs pt-1 border-t border-slate-100 dark:border-slate-800/60">
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Bytes Written</div>
+                          <div>{pd.totalBytesWritten != null ? formatBytes(pd.totalBytesWritten) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Bytes Read</div>
+                          <div>{pd.totalBytesRead != null ? formatBytes(pd.totalBytesRead) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Temperature</div>
+                          <div>{pd.temperatureC != null ? `${pd.temperatureC.toFixed(0)} °C` : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Power-On Hours</div>
+                          <div>{formatPowerOnHours(pd.powerOnHours)}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Power Cycles</div>
+                          <div>{pd.powerCycleCount != null ? pd.powerCycleCount.toLocaleString() : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Errors (R/P/M)</div>
+                          <div className={errTotal > 0 ? 'text-amber-400 font-semibold' : ''}>
+                            {pd.reallocatedSectors ?? '—'} / {pd.pendingSectors ?? '—'} / {pd.mediaErrors ?? '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                        <span>Source: <span className="font-mono-metric">{pd.dataSource || 'unknown'}</span></span>
+                        {!pd.smartSupported && (
+                          <span className="text-amber-400/80">
+                            S.M.A.R.T. unavailable (virtual disk, missing smartctl, or restricted privileges)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

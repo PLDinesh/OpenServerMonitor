@@ -275,6 +275,13 @@ public static class PartitionSqlHelper
             "CollectedAtUtc" timestamp with time zone NOT NULL,
             "UpdatedAtUtc" timestamp with time zone NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS agent_disk_health (
+            "AgentId" uuid PRIMARY KEY REFERENCES agents("Id") ON DELETE CASCADE,
+            "DisksJson" text NOT NULL,
+            "CollectedAtUtc" timestamp with time zone NOT NULL,
+            "UpdatedAtUtc" timestamp with time zone NOT NULL
+        );
         """;
 
     private const string CreatePartitionedMetricTablesSql = """

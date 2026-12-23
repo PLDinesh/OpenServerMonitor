@@ -99,6 +99,38 @@ export interface DiskMetric {
   writeBytesPerSec: number;
 }
 
+export interface PhysicalDiskHealth {
+  deviceId: string;
+  model: string;
+  serialNumber: string;
+  firmwareVersion: string;
+  sizeBytes: number;
+  busType: string;
+  mediaType: string;
+  mediumLabel: string;
+  mountPoints: string[];
+  smartSupported: boolean;
+  healthStatus: 'Healthy' | 'Warning' | 'Critical' | 'Unavailable' | string;
+  lifeRemainingPercent?: number | null;
+  temperatureC?: number | null;
+  totalBytesWritten?: number | null;
+  totalBytesRead?: number | null;
+  powerOnHours?: number | null;
+  powerCycleCount?: number | null;
+  reallocatedSectors?: number | null;
+  pendingSectors?: number | null;
+  mediaErrors?: number | null;
+  availableSparePercent?: number | null;
+  dataSource: string;
+  collectedAtUtc: string;
+}
+
+export interface DiskHealthResponse {
+  available: boolean;
+  collectedAtUtc?: string | null;
+  disks: PhysicalDiskHealth[];
+}
+
 export interface ProcessMetric {
   recordedAtUtc: string;
   pid: number;
