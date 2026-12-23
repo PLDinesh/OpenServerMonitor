@@ -1,0 +1,20 @@
+name: "openservermonitor-web"
+arch: "${ARCH}"
+platform: "linux"
+version: "${VERSION}"
+maintainer: "OpenServerMonitor Contributors"
+description: "Web UI & Query API for OpenServerMonitor"
+license: "Apache-2.0"
+contents:
+  - src: ./publish/web-${RID}/openservermonitor-webapi
+    dst: /usr/local/bin/openservermonitor-webapi
+    file_info:
+      mode: 0755
+  - src: ./publish/web-ui/
+    dst: /var/lib/openservermonitor-web/wwwroot/
+  - src: ./packaging/systemd/openservermonitor-web.service
+    dst: /etc/systemd/system/openservermonitor-web.service
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh

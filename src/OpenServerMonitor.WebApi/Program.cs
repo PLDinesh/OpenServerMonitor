@@ -101,6 +101,13 @@ if (resetAdmin)
     return 0;
 
 app.UseCors();
+var bundledWebIndex = Path.Combine(app.Environment.ContentRootPath, "wwwroot", "index.html");
+var hasBundledWebUi = File.Exists(bundledWebIndex);
+if (hasBundledWebUi)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -719,6 +726,11 @@ adminApi.MapGet("/audit-logs", async (OpenServerMonitorDbContext db, Cancellatio
         .ToListAsync(ct);
     return Results.Ok(logs);
 });
+
+if (hasBundledWebUi)
+{
+    app.MapFallbackToFile("index.html");
+}
 
 await app.RunAsync();
 return 0;

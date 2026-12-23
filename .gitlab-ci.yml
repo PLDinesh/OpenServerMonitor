@@ -34,17 +34,22 @@ package-linux:
     - apt-get update && apt-get install -y curl tar
     - curl -sSL https://github.com/goreleaser/nfpm/releases/download/v2.41.3/nfpm_2.41.3_Linux_x86_64.tar.gz | tar -xz -C /usr/local/bin nfpm
   script:
-    - mkdir -p dist/linux
+    - mkdir -p dist/linux publish/web-ui
+    - cp -r src/OpenServerMonitor.Web/dist/. publish/web-ui/
     - for RID in linux-x64 linux-arm64; do
         dotnet publish src/OpenServerMonitor.Agent/OpenServerMonitor.Agent.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/agent-$RID";
         dotnet publish src/OpenServerMonitor.Manager/OpenServerMonitor.Manager.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/manager-$RID";
+        dotnet publish src/OpenServerMonitor.WebApi/OpenServerMonitor.WebApi.csproj -c Release -r "$RID" --self-contained -p:PublishSingleFile=true -o "publish/web-$RID";
         ARCH=$([ "$RID" = "linux-x64" ] && echo "amd64" || echo "arm64");
         sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${VERSION}|g" packaging/nfpm-agent.yaml > /tmp/nfpm-agent.yaml;
         sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${VERSION}|g" packaging/nfpm-manager.yaml > /tmp/nfpm-manager.yaml;
+        sed -e "s|\${RID}|${RID}|g" -e "s|\${ARCH}|${ARCH}|g" -e "s|\${VERSION}|${VERSION}|g" packaging/nfpm-web.yaml > /tmp/nfpm-web.yaml;
         nfpm pkg -f /tmp/nfpm-agent.yaml -p deb -t dist/linux/;
         nfpm pkg -f /tmp/nfpm-agent.yaml -p rpm -t dist/linux/;
         nfpm pkg -f /tmp/nfpm-manager.yaml -p deb -t dist/linux/;
         nfpm pkg -f /tmp/nfpm-manager.yaml -p rpm -t dist/linux/;
+        nfpm pkg -f /tmp/nfpm-web.yaml -p deb -t dist/linux/;
+        nfpm pkg -f /tmp/nfpm-web.yaml -p rpm -t dist/linux/;
       done
     - cd dist/linux && sha256sum *.deb *.rpm > SHA256SUMS.txt
   artifacts:
