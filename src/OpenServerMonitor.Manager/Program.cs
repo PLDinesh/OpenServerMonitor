@@ -3,15 +3,24 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NLog;
+using NLog.Web;
 using OpenServerMonitor.Data;
 using OpenServerMonitor.Manager.Services;
 using OpenServerMonitor.Shared;
 using OpenServerMonitor.Shared.Crypto;
 using OpenServerMonitor.Shared.Models;
 
-var builder = WebApplication.CreateBuilder(args);
+var nlogLogger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
+try
+{
+    var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddWindowsService(o => o.ServiceName = "OpenServerMonitor Manager");
+    builder.Logging.ClearProviders();
+    builder.Logging.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace);
+    builder.Host.UseNLog();
+
+    builder.Services.AddWindowsService(o => o.ServiceName = "OpenServerMonitor Manager");
 builder.Services.AddSystemd();
 
 builder.Services.Configure<ManagerOptions>(builder.Configuration.GetSection(ManagerOptions.SectionName));
@@ -175,7 +184,17 @@ app.MapPost("/api/v1/ingest", async (
     });
 });
 
-await app.RunAsync();
+    await app.RunAsync();
+}
+catch (Exception ex)
+{
+    nlogLogger.Error(ex, "OpenServerMonitor Manager terminated unexpectedly.");
+    throw;
+}
+finally
+{
+    LogManager.Shutdown();
+}
 
 static List<string> ParseExcludedDisks(string? json)
 {
@@ -184,7 +203,7 @@ static List<string> ParseExcludedDisks(string? json)
     catch { return []; }
 }
 
-static async Task InitializeDatabaseAsync(IServiceProvider services, ILogger logger)
+static async Task InitializeDatabaseAsync(IServiceProvider services, Microsoft.Extensions.Logging.ILogger logger)
 {
     for (var attempt = 1; attempt <= 10; attempt++)
     {

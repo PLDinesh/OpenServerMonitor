@@ -308,7 +308,7 @@ public sealed class NotificationDispatcher(
                 var password = _protector.Unprotect(smtp.PasswordEncrypted);
                 await client.AuthenticateAsync(smtp.Username, password, ct);
             }
-            await client.SendAsync(msg, ct);
+            await client.SendAsync(new MailKit.SendRequest(msg), ct);
             await client.DisconnectAsync(true, ct);
             success = true;
         }
