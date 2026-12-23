@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using NLog;
+using NLog.Extensions.Logging;
 using OpenServerMonitor.Agent;
 using OpenServerMonitor.Agent.Buffer;
 using OpenServerMonitor.Agent.Collectors;
@@ -54,7 +57,14 @@ if (OperatingSystem.IsWindows())
 
 var builder = Host.CreateApplicationBuilder(args);
 
-builder.Services.AddWindowsService(options => options.ServiceName = "OpenServerMonitor Agent");
+builder.Logging.ClearProviders();
+builder.Logging.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace);
+builder.Logging.AddNLog(builder.Configuration);
+
+var nlogLogger = LogManager.GetCurrentClassLogger();
+try
+{
+    builder.Services.AddWindowsService(options => options.ServiceName = "OpenServerMonitor Agent");
 builder.Services.AddSystemd();
 
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection(AgentOptions.SectionName));
@@ -96,9 +106,19 @@ builder.Services.AddHostedService<MetricCollectionWorker>();
 builder.Services.AddHostedService<MetricPushWorker>();
 builder.Services.AddHostedService<BufferRetentionWorker>();
 
-var host = builder.Build();
-await host.RunAsync();
-return 0;
+    var host = builder.Build();
+    await host.RunAsync();
+    return 0;
+}
+catch (Exception ex)
+{
+    nlogLogger.Error(ex, "OpenServerMonitor Agent terminated unexpectedly.");
+    throw;
+}
+finally
+{
+    LogManager.Shutdown();
+}
 
 static string? GetArgValue(string[] arguments, string flag)
 {

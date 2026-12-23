@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using MimeKit;
+using NLog;
+using NLog.Web;
 using OpenServerMonitor.Data;
 using OpenServerMonitor.Data.Entities;
 using OpenServerMonitor.Shared;
@@ -16,9 +18,16 @@ using OpenServerMonitor.Shared.Crypto;
 using OpenServerMonitor.Shared.Models;
 using OpenServerMonitor.WebApi.Services;
 
-var builder = WebApplication.CreateBuilder(args);
+var nlogLogger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
+try
+{
+    var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddWindowsService(o => o.ServiceName = "OpenServerMonitor WebApi");
+    builder.Logging.ClearProviders();
+    builder.Logging.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace);
+    builder.Host.UseNLog();
+
+    builder.Services.AddWindowsService(o => o.ServiceName = "OpenServerMonitor WebApi");
 builder.Services.AddSystemd();
 
 var connStr = builder.Configuration.GetConnectionString("DefaultConnection")
@@ -640,7 +649,7 @@ adminApi.MapPost("/smtp/test", async (TestSmtpRequest req, OpenServerMonitorDbCo
     {
         await client.AuthenticateAsync(smtp.Username, protector.Unprotect(smtp.PasswordEncrypted), ct);
     }
-    await client.SendAsync(msg, ct);
+    await client.SendAsync(new MailKit.SendRequest(msg), ct);
     await client.DisconnectAsync(true, ct);
     return Results.Ok(new { message = $"Test email sent to {req.ToAddress}." });
 });
@@ -732,8 +741,18 @@ if (hasBundledWebUi)
     app.MapFallbackToFile("index.html");
 }
 
-await app.RunAsync();
-return 0;
+    await app.RunAsync();
+    return 0;
+}
+catch (Exception ex)
+{
+    nlogLogger.Error(ex, "OpenServerMonitor WebApi terminated unexpectedly.");
+    throw;
+}
+finally
+{
+    LogManager.Shutdown();
+}
 
 static object MapAgentSummary(Agent a) => new
 {
@@ -878,7 +897,7 @@ static string? GetArgValue(string[] arguments, string flag)
     return null;
 }
 
-static async Task InitializeAndSeedAsync(IServiceProvider services, bool resetAdmin, string? explicitPassword, ILogger logger)
+static async Task InitializeAndSeedAsync(IServiceProvider services, bool resetAdmin, string? explicitPassword, Microsoft.Extensions.Logging.ILogger logger)
 {
     for (var attempt = 1; attempt <= 10; attempt++)
     {
