@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info, FolderSearch } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
 import { SystemLogsTab } from './SystemLogsTab';
 import { SystemInfoTab } from './SystemInfoTab';
+import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
 import {
   formatBytes,
   type CpuMetric,
+  type DiskHealthResponse,
   type DiskMetric,
   type MemoryMetric,
   type NetworkMetric,
+  type PhysicalDiskHealth,
   type ProcessMetric,
   type ServerDetail,
   type SessionMetric,
@@ -46,6 +49,44 @@ function getInterfaceColor(name: string, index: number): string {
   return `hsl(${hue}, 72%, 58%)`;
 }
 
+function mediumBadgeClass(mediumLabel: string): string {
+  const m = mediumLabel.toLowerCase();
+  if (m.includes('nvme')) return 'bg-violet-500/15 text-violet-400 border-violet-500/30';
+  if (m.includes('ssd')) return 'bg-sky-500/15 text-sky-400 border-sky-500/30';
+  if (m.includes('hdd')) return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+  if (m.includes('sd card')) return 'bg-teal-500/15 text-teal-400 border-teal-500/30';
+  if (m.includes('usb')) return 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
+  if (m.includes('virtual')) return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+  return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+}
+
+function diskHealthBadgeClass(status: string): string {
+  switch (status) {
+    case 'Healthy':
+      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+    case 'Warning':
+      return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+    case 'Critical':
+      return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+    default:
+      return 'bg-slate-500/15 text-slate-400 border-slate-500/30';
+  }
+}
+
+function normalizeMountPoint(mp: string): string {
+  const trimmed = mp.trim().toLowerCase();
+  if (trimmed.length > 1 && (trimmed.endsWith('\\') || trimmed.endsWith('/'))) {
+    return trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+function formatPowerOnHours(hours?: number | null): string {
+  if (hours == null) return '—';
+  const days = Math.floor(hours / 24);
+  return `${hours.toLocaleString()} h (${days}d)`;
+}
+
 interface ServerDetailViewProps {
   serverId: string;
   rangeMinutes: number;
@@ -63,13 +104,17 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
   const [processes, setProcesses] = useState<ProcessMetric[]>([]);
   const [sessions, setSessions] = useState<SessionMetric[]>([]);
   const [network, setNetwork] = useState<NetworkMetric[]>([]);
+  const [diskHealth, setDiskHealth] = useState<DiskHealthResponse | null>(null);
   const [procQuery, setProcQuery] = useState('');
   const [procSort, setProcSort] = useState<'cpuPercent' | 'workingSetBytes' | 'privateBytes'>('cpuPercent');
   const [activeNicsOnly, setActiveNicsOnly] = useState(true);
   const [selectedDisk, setSelectedDisk] = useState<string | null>(null);
+  const [analyzeMount, setAnalyzeMount] = useState<string | null>(null);
   const canEdit = userRole === 'PowerUser' || userRole === 'Admin';
 
   useEffect(() => {
+    setSelectedDisk(null);
+    setAnalyzeMount(null);
     let active = true;
     const to = new Date();
     const from = new Date(to.getTime() - rangeMinutes * 60_000);
@@ -77,7 +122,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
 
     async function load() {
       try {
-        const [d, c, m, dk, pr, ss, nw] = await Promise.all([
+        const [d, c, m, dk, pr, ss, nw, dh] = await Promise.all([
           apiFetch<ServerDetail>(`/api/v1/servers/${serverId}`),
           apiFetch<CpuMetric[]>(`/api/v1/servers/${serverId}/metrics/cpu?${qs}`),
           apiFetch<MemoryMetric[]>(`/api/v1/servers/${serverId}/metrics/memory?${qs}`),
@@ -85,6 +130,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
           apiFetch<ProcessMetric[]>(`/api/v1/servers/${serverId}/metrics/processes?${qs}`),
           apiFetch<SessionMetric[]>(`/api/v1/servers/${serverId}/metrics/sessions?${qs}`),
           apiFetch<NetworkMetric[]>(`/api/v1/servers/${serverId}/metrics/network?${qs}`),
+          apiFetch<DiskHealthResponse>(`/api/v1/servers/${serverId}/disk-health`).catch(() => null),
         ]);
         if (!active) return;
         setDetail(d);
@@ -94,6 +140,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
         setProcesses(pr);
         setSessions(ss);
         setNetwork(nw);
+        if (dh) setDiskHealth(dh);
       } catch {
         // transient fetch error
       }
@@ -135,6 +182,23 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     }
     return Array.from(map.values());
   }, [disks]);
+
+  const diskHealthByMount = useMemo(() => {
+    const map = new Map<string, PhysicalDiskHealth>();
+    for (const pd of diskHealth?.disks ?? []) {
+      for (const mp of pd.mountPoints ?? []) {
+        map.set(normalizeMountPoint(mp), pd);
+      }
+    }
+    return map;
+  }, [diskHealth]);
+
+  const storageOverview = useMemo(() => {
+    const totalCapacity = latestDisks.reduce((acc, d) => acc + d.totalBytes, 0);
+    const totalUsed = latestDisks.reduce((acc, d) => acc + d.usedBytes, 0);
+    const totalFree = Math.max(0, totalCapacity - totalUsed);
+    return { totalCapacity, totalUsed, totalFree };
+  }, [latestDisks]);
 
   const selectedDiskSeries = useMemo(() => {
     if (!selectedDisk) return [];
@@ -551,10 +615,67 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
 
       {tab === 'disks' && (
         <div className="space-y-4">
+          {/* Cross-Device Storage Consumption Visual Overview */}
+          {latestDisks.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Storage Consumption Across Devices ({latestDisks.length})
+                </h3>
+                <div className="font-mono-metric text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-3">
+                  <span>Total: <strong className="text-slate-900 dark:text-slate-100">{formatBytes(storageOverview.totalCapacity)}</strong></span>
+                  <span>Used: <strong className="text-indigo-400">{formatBytes(storageOverview.totalUsed)}</strong></span>
+                  <span>Free: <strong className="text-emerald-400">{formatBytes(storageOverview.totalFree)}</strong></span>
+                </div>
+              </div>
+              <EChartBox
+                height={Math.max(180, latestDisks.length * 36 + 56)}
+                option={{
+                  tooltip: {
+                    trigger: 'axis',
+                    axisPointer: { type: 'shadow' },
+                    valueFormatter: (v) => (typeof v === 'number' ? formatBytes(v) : '—'),
+                  },
+                  legend: { bottom: 0, textStyle: { color: axisColor, fontSize: 10 } },
+                  grid: { left: 72, right: 20, top: 10, bottom: 34 },
+                  xAxis: {
+                    type: 'value',
+                    axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => formatBytes(v) },
+                    splitLine: { lineStyle: { color: gridColor } },
+                  },
+                  yAxis: {
+                    type: 'category',
+                    data: latestDisks.map((d) => d.mountPoint),
+                    axisLabel: { color: axisColor, fontSize: 11 },
+                  },
+                  series: [
+                    {
+                      name: 'Used',
+                      type: 'bar',
+                      stack: 'storage',
+                      data: latestDisks.map((d) => d.usedBytes),
+                      itemStyle: { color: '#6366f1' },
+                      barMaxWidth: 20,
+                    },
+                    {
+                      name: 'Free',
+                      type: 'bar',
+                      stack: 'storage',
+                      data: latestDisks.map((d) => d.freeBytes),
+                      itemStyle: { color: darkMode ? '#1e293b' : '#cbd5e1' },
+                      barMaxWidth: 20,
+                    },
+                  ],
+                }}
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {latestDisks.map((d) => {
               const isExcluded = (detail?.excludedDisks ?? []).some((x) => x.toLowerCase() === d.mountPoint.toLowerCase());
               const isSelected = selectedDisk === d.mountPoint;
+              const phys = diskHealthByMount.get(normalizeMountPoint(d.mountPoint));
               return (
                 <div
                   key={d.mountPoint}
@@ -565,27 +686,60 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono-metric font-semibold text-sm">{d.mountPoint}</span>
-                      <span className="ml-2 text-xs text-slate-500">{d.filesystem}</span>
+                      <span className="text-xs text-slate-500">{d.filesystem}</span>
+                      {phys && (
+                        <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${mediumBadgeClass(phys.mediumLabel)}`}>
+                          {phys.mediumLabel}
+                        </span>
+                      )}
+                      {phys?.temperatureC != null && (
+                        <span className="font-mono-metric text-[10px] text-slate-400">
+                          {phys.temperatureC.toFixed(0)}°C
+                        </span>
+                      )}
+                      {phys?.lifeRemainingPercent != null && (
+                        <span className={`font-mono-metric text-[10px] ${
+                          phys.lifeRemainingPercent <= 15 ? 'text-rose-400' : phys.lifeRemainingPercent <= 30 ? 'text-amber-400' : 'text-emerald-400'
+                        }`}>
+                          {phys.lifeRemainingPercent.toFixed(0)}% life
+                        </span>
+                      )}
                     </div>
-                    {canEdit && (
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          toggleExcludeDisk(d.mountPoint);
+                          setAnalyzeMount(d.mountPoint);
                         }}
                         className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
-                          isExcluded
-                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                            : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                          analyzeMount === d.mountPoint
+                            ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-400'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-indigo-400 hover:border-indigo-500/40'
                         }`}
                       >
-                        <Ban className="h-3 w-3" />
-                        {isExcluded ? 'Excluded' : 'Exclude'}
+                        <FolderSearch className="h-3 w-3" />
+                        Analyze
                       </button>
-                    )}
+                      {canEdit && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExcludeDisk(d.mountPoint);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
+                            isExcluded
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                              : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <Ban className="h-3 w-3" />
+                          {isExcluded ? 'Excluded' : 'Exclude'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
@@ -721,6 +875,143 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
               </div>
             </div>
           )}
+
+          {/* WinDirStat-Style Storage Space Analyzer */}
+          {analyzeMount && (
+            <StorageAnalyzerPanel
+              serverId={serverId}
+              mountPoint={analyzeMount}
+              availableMounts={latestDisks.map((d) => d.mountPoint)}
+              canAnalyze={canEdit}
+              darkMode={darkMode}
+              onSelectMount={(mp) => setAnalyzeMount(mp)}
+              onClose={() => setAnalyzeMount(null)}
+            />
+          )}
+
+          {/* Physical Disks & S.M.A.R.T. Health */}
+          <div className="space-y-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Physical Disks &amp; S.M.A.R.T. Health ({diskHealth?.disks.length ?? 0})
+              </h3>
+              {diskHealth?.collectedAtUtc && (
+                <span className="font-mono-metric text-[11px] text-slate-500">
+                  Updated {new Date(diskHealth.collectedAtUtc).toLocaleString()}
+                </span>
+              )}
+            </div>
+
+            {!diskHealth?.available || diskHealth.disks.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs text-slate-500">
+                Physical disk medium type and S.M.A.R.T. health data has not been reported yet. The agent collects this read-only snapshot on startup and every 15 minutes.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {diskHealth.disks.map((pd) => {
+                  const life = pd.lifeRemainingPercent;
+                  const errTotal = (pd.reallocatedSectors ?? 0) + (pd.pendingSectors ?? 0) + (pd.mediaErrors ?? 0);
+                  return (
+                    <div
+                      key={pd.deviceId}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm truncate">{pd.model || pd.deviceId}</span>
+                            <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${mediumBadgeClass(pd.mediumLabel)}`}>
+                              {pd.mediumLabel}
+                            </span>
+                          </div>
+                          <div className="font-mono-metric text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>{pd.deviceId}</span>
+                            {pd.sizeBytes > 0 && <span>· {formatBytes(pd.sizeBytes)}</span>}
+                            {pd.serialNumber && <span>· S/N {pd.serialNumber}</span>}
+                            {pd.firmwareVersion && <span>· FW {pd.firmwareVersion}</span>}
+                          </div>
+                        </div>
+                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${diskHealthBadgeClass(pd.healthStatus)}`}>
+                          {pd.healthStatus}
+                        </span>
+                      </div>
+
+                      {pd.mountPoints.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-500">Mounts:</span>
+                          {pd.mountPoints.map((mp) => (
+                            <span
+                              key={mp}
+                              className="font-mono-metric rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px]"
+                            >
+                              {mp}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {life != null && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-500">Life Remaining</span>
+                            <span className={`font-mono-metric font-semibold ${
+                              life <= 15 ? 'text-rose-400' : life <= 30 ? 'text-amber-400' : 'text-emerald-400'
+                            }`}>
+                              {life.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full ${life <= 15 ? 'bg-rose-500' : life <= 30 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                              style={{ width: `${Math.min(100, Math.max(0, life))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-metric text-xs pt-1 border-t border-slate-100 dark:border-slate-800/60">
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Bytes Written</div>
+                          <div>{pd.totalBytesWritten != null ? formatBytes(pd.totalBytesWritten) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Bytes Read</div>
+                          <div>{pd.totalBytesRead != null ? formatBytes(pd.totalBytesRead) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Temperature</div>
+                          <div>{pd.temperatureC != null ? `${pd.temperatureC.toFixed(0)} °C` : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Power-On Hours</div>
+                          <div>{formatPowerOnHours(pd.powerOnHours)}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Power Cycles</div>
+                          <div>{pd.powerCycleCount != null ? pd.powerCycleCount.toLocaleString() : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase text-slate-500">Errors (R/P/M)</div>
+                          <div className={errTotal > 0 ? 'text-amber-400 font-semibold' : ''}>
+                            {pd.reallocatedSectors ?? '—'} / {pd.pendingSectors ?? '—'} / {pd.mediaErrors ?? '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                        <span>Source: <span className="font-mono-metric">{pd.dataSource || 'unknown'}</span></span>
+                        {!pd.smartSupported && (
+                          <span className="text-amber-400/80">
+                            S.M.A.R.T. unavailable (virtual disk, missing smartctl, or restricted privileges)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

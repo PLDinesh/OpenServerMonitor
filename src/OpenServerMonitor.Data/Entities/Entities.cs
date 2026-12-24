@@ -160,3 +160,35 @@ public sealed class AgentSystemInventory
     public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public sealed class AgentDiskHealth
+{
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public string DisksJson { get; set; } = "[]";
+    public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class AgentDiskAnalysis
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public string MountPoint { get; set; } = string.Empty;
+    public DiskAnalysisStatus Status { get; set; } = DiskAnalysisStatus.Pending;
+    public int MaxDepth { get; set; } = 4;
+    public string? ErrorMessage { get; set; }
+    public long TotalScannedBytes { get; set; }
+    public long TotalFiles { get; set; }
+    public long TotalDirectories { get; set; }
+    public int SkippedDirectories { get; set; }
+    public bool IsPartial { get; set; }
+    public int DurationMs { get; set; }
+    public string TreeJson { get; set; } = "{}";
+    public string ExtensionsJson { get; set; } = "[]";
+    public string LargestFilesJson { get; set; } = "[]";
+    public DateTime RequestedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? CompletedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}

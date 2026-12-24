@@ -99,6 +99,90 @@ export interface DiskMetric {
   writeBytesPerSec: number;
 }
 
+export interface PhysicalDiskHealth {
+  deviceId: string;
+  model: string;
+  serialNumber: string;
+  firmwareVersion: string;
+  sizeBytes: number;
+  busType: string;
+  mediaType: string;
+  mediumLabel: string;
+  mountPoints: string[];
+  smartSupported: boolean;
+  healthStatus: 'Healthy' | 'Warning' | 'Critical' | 'Unavailable' | string;
+  lifeRemainingPercent?: number | null;
+  temperatureC?: number | null;
+  totalBytesWritten?: number | null;
+  totalBytesRead?: number | null;
+  powerOnHours?: number | null;
+  powerCycleCount?: number | null;
+  reallocatedSectors?: number | null;
+  pendingSectors?: number | null;
+  mediaErrors?: number | null;
+  availableSparePercent?: number | null;
+  dataSource: string;
+  collectedAtUtc: string;
+}
+
+export interface DiskHealthResponse {
+  available: boolean;
+  collectedAtUtc?: string | null;
+  disks: PhysicalDiskHealth[];
+}
+
+export interface StorageNode {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  directoryCount: number;
+  isDirectory: boolean;
+  extension?: string | null;
+  children: StorageNode[];
+}
+
+export interface ExtensionStat {
+  extension: string;
+  totalBytes: number;
+  fileCount: number;
+  percentOfScanned: number;
+}
+
+export interface LargestFile {
+  name: string;
+  fullPath: string;
+  sizeBytes: number;
+  extension: string;
+  lastModifiedUtc: string;
+}
+
+export interface DiskAnalysisSummary {
+  scanId: string;
+  mountPoint: string;
+  status: 'Pending' | 'Running' | 'Completed' | 'Failed' | string;
+  errorMessage?: string | null;
+  totalScannedBytes: number;
+  totalFiles: number;
+  totalDirectories: number;
+  skippedDirectories: number;
+  isPartial: boolean;
+  durationMs: number;
+  requestedAtUtc: string;
+  completedAtUtc?: string | null;
+}
+
+export interface DiskAnalysisDetail extends DiskAnalysisSummary {
+  rootNode?: StorageNode | null;
+  topExtensions: ExtensionStat[];
+  largestFiles: LargestFile[];
+}
+
+export interface DiskAnalysisResponse {
+  scans: DiskAnalysisSummary[];
+  detail?: DiskAnalysisDetail | null;
+}
+
 export interface ProcessMetric {
   recordedAtUtc: string;
   pid: number;

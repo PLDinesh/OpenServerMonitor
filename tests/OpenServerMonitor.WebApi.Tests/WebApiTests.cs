@@ -118,4 +118,90 @@ public sealed class WebApiTests
         Assert.Equal("nginx", wb.Worksheet("InstalledPackages").Cell(2, 1).GetString());
         Assert.Equal("Yes", wb.Worksheet("PendingUpdates").Cell(2, 5).GetString());
     }
+
+    [Fact]
+    public void ExcelExportService_IncludesDiskHealthSheet_WhenProvided()
+    {
+        var agent = new Agent { Hostname = "srv-01", DisplayName = "Server 01" };
+        var now = DateTime.UtcNow;
+        var diskHealth = new List<PhysicalDiskHealthDto>
+        {
+            new()
+            {
+                DeviceId = "/dev/nvme0n1",
+                Model = "Samsung 980 PRO",
+                BusType = "NVMe",
+                MediaType = "SSD",
+                MediumLabel = "NVMe SSD",
+                SizeBytes = 1_000_204_886_016,
+                MountPoints = ["/"],
+                SmartSupported = true,
+                HealthStatus = "Healthy",
+                LifeRemainingPercent = 94.5,
+                TemperatureC = 39,
+                TotalBytesWritten = 10_737_418_240_000,
+                TotalBytesRead = 21_474_836_480_000,
+                PowerOnHours = 1200,
+                DataSource = "lsblk+smartctl",
+                CollectedAtUtc = now
+            }
+        };
+
+        var bytes = ExcelExportService.BuildServerReportWorkbook(
+            agent, now.AddHours(-1), now, [], [], [], [], [], [], diskHealth);
+
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(8, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains("DiskHealth"));
+        var ws = wb.Worksheet("DiskHealth");
+        Assert.Equal("NVMe SSD", ws.Cell(2, 3).GetString());
+        Assert.Equal("Healthy", ws.Cell(2, 7).GetString());
+        Assert.Equal(94.5, ws.Cell(2, 8).GetDouble());
+    }
+
+    [Fact]
+    public void ExcelExportService_BuildDiskAnalysisWorkbook_ContainsAllFourSheets()
+    {
+        var agent = new Agent { Hostname = "srv-01", DisplayName = "Server 01" };
+        var now = DateTime.UtcNow;
+        var analysis = new DiskAnalysisResultDto
+        {
+            ScanId = Guid.NewGuid(),
+            MountPoint = "C:\\",
+            Status = DiskAnalysisStatus.Completed,
+            TotalScannedBytes = 10_000_000,
+            TotalFiles = 12,
+            TotalDirectories = 3,
+            DurationMs = 1500,
+            CompletedAtUtc = now,
+            RootNode = new StorageNodeDto
+            {
+                Name = "C:\\",
+                Path = "C:\\",
+                SizeBytes = 10_000_000,
+                FileCount = 12,
+                IsDirectory = true,
+                Children =
+                [
+                    new StorageNodeDto { Name = "Windows", Path = "C:\\Windows", SizeBytes = 8_000_000, FileCount = 10, IsDirectory = true }
+                ]
+            },
+            TopExtensions = [new ExtensionStatDto { Extension = ".dll", TotalBytes = 7_000_000, FileCount = 9, PercentOfScanned = 70 }],
+            LargestFiles = [new LargestFileDto { Name = "pagefile.sys", FullPath = "C:\\pagefile.sys", Extension = ".sys", SizeBytes = 2_000_000, LastModifiedUtc = now }]
+        };
+
+        var bytes = ExcelExportService.BuildDiskAnalysisWorkbook(agent, analysis);
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(4, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains("Summary"));
+        Assert.True(wb.Worksheets.Contains("TopFolders"));
+        Assert.True(wb.Worksheets.Contains("FileTypes"));
+        Assert.True(wb.Worksheets.Contains("LargestFiles"));
+        Assert.Equal(".dll", wb.Worksheet("FileTypes").Cell(2, 1).GetString());
+        Assert.Equal("pagefile.sys", wb.Worksheet("LargestFiles").Cell(2, 1).GetString());
+    }
 }

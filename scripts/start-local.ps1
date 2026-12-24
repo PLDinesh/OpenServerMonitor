@@ -56,6 +56,10 @@ Write-Step "Stopping any previously running local services"
 
 # 1. Start PostgreSQL & Mailpit
 if (-not $SkipDocker) {
+    Write-Step "Stopping any conflicting full-stack app containers (osm-manager, osm-webapi, osm-web, osm-sample-agent)"
+    docker rm -f osm-manager osm-webapi osm-web osm-sample-agent *> $null
+    $global:LASTEXITCODE = 0
+
     Write-Step "Starting PostgreSQL 18 and Mailpit (docker-compose.dev.yml)"
     Push-Location $RepoRoot
     try {

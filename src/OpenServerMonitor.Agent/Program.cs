@@ -88,13 +88,18 @@ if (OperatingSystem.IsWindows())
     builder.Services.AddSingleton<IMetricCollector, WindowsMetricCollector>();
     builder.Services.AddSingleton<ISystemLogCollector, WindowsEventLogCollector>();
     builder.Services.AddSingleton<ISystemInfoCollector, WindowsSystemInfoCollector>();
+    builder.Services.AddSingleton<IDiskHealthCollector, WindowsDiskHealthCollector>();
 }
 else
 {
     builder.Services.AddSingleton<IMetricCollector, LinuxMetricCollector>();
     builder.Services.AddSingleton<ISystemLogCollector, LinuxJournaldLogCollector>();
     builder.Services.AddSingleton<ISystemInfoCollector, LinuxSystemInfoCollector>();
+    builder.Services.AddSingleton<IDiskHealthCollector, LinuxDiskHealthCollector>();
 }
+
+builder.Services.AddSingleton<IDiskSpaceAnalyzer, DiskSpaceAnalyzer>();
+builder.Services.AddHostedService<DiskSpaceAnalyzerWorker>();
 
 builder.Services.AddHttpClient<AwsImdsMetadataProvider>();
 builder.Services.AddHttpClient("ManagerClient", client =>
