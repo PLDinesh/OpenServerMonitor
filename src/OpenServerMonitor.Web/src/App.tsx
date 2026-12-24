@@ -238,6 +238,9 @@ export default function App() {
               </button>
             </form>
           )}
+          <div className="pt-2 border-t border-slate-800/80 text-center text-[10px] text-slate-500">
+            UI created with Gemini Neon
+          </div>
         </div>
       </div>
     );
@@ -472,6 +475,11 @@ export default function App() {
           {view.kind === 'users' && isAdmin && <UserManagementView currentUser={user} />}
           {view.kind === 'settings' && isAdmin && <SystemSettingsView />}
         </main>
+
+        <footer className="px-5 py-2 border-t border-slate-200 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between">
+          <span>OpenServerMonitor</span>
+          <span>UI created with Gemini Neon</span>
+        </footer>
       </div>
 
       {showChangePassword && <ChangePasswordModal onClose={() => setShowChangePassword(false)} />}
