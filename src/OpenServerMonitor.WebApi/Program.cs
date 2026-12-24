@@ -556,6 +556,156 @@ serversApi.MapGet("/{id:guid}/disk-health", async (Guid id, OpenServerMonitorDbC
     });
 });
 
+// ===== On-Demand Storage Space Analyzer (WinDirStat-style) =====
+serversApi.MapGet("/{id:guid}/disk-analysis", async (Guid id, string? mountPoint, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var rows = await db.AgentDiskAnalyses.AsNoTracking()
+        .Where(x => x.AgentId == id)
+        .OrderBy(x => x.MountPoint)
+        .ToListAsync(ct);
+
+    var scans = rows.Select(r => new
+    {
+        scanId = r.Id,
+        r.MountPoint,
+        status = r.Status.ToString(),
+        r.ErrorMessage,
+        r.TotalScannedBytes,
+        r.TotalFiles,
+        r.TotalDirectories,
+        r.SkippedDirectories,
+        r.IsPartial,
+        r.DurationMs,
+        r.RequestedAtUtc,
+        r.CompletedAtUtc
+    }).ToList();
+
+    object? detail = null;
+    if (!string.IsNullOrWhiteSpace(mountPoint))
+    {
+        var match = rows.FirstOrDefault(r => string.Equals(r.MountPoint, mountPoint.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+        {
+            StorageNodeDto? rootNode = null;
+            List<ExtensionStatDto> topExtensions = [];
+            List<LargestFileDto> largestFiles = [];
+            try { if (!string.IsNullOrWhiteSpace(match.TreeJson) && match.TreeJson != "{}") rootNode = JsonSerializer.Deserialize<StorageNodeDto>(match.TreeJson); } catch { }
+            try { topExtensions = JsonSerializer.Deserialize<List<ExtensionStatDto>>(match.ExtensionsJson) ?? []; } catch { }
+            try { largestFiles = JsonSerializer.Deserialize<List<LargestFileDto>>(match.LargestFilesJson) ?? []; } catch { }
+
+            detail = new
+            {
+                scanId = match.Id,
+                match.MountPoint,
+                status = match.Status.ToString(),
+                match.ErrorMessage,
+                match.TotalScannedBytes,
+                match.TotalFiles,
+                match.TotalDirectories,
+                match.SkippedDirectories,
+                match.IsPartial,
+                match.DurationMs,
+                match.RequestedAtUtc,
+                match.CompletedAtUtc,
+                rootNode,
+                topExtensions,
+                largestFiles
+            };
+        }
+    }
+
+    return Results.Ok(new { scans, detail });
+});
+
+serversApi.MapPost("/{id:guid}/disk-analysis", async (
+    Guid id,
+    TriggerDiskAnalysisRequest req,
+    OpenServerMonitorDbContext db,
+    ClaimsPrincipal principal,
+    CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.MountPoint))
+        return Results.BadRequest(new { error = "MountPoint is required." });
+
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var mount = req.MountPoint.Trim();
+    var existing = await db.AgentDiskAnalyses
+        .FirstOrDefaultAsync(x => x.AgentId == id && x.MountPoint == mount, ct);
+    if (existing is not null)
+    {
+        db.AgentDiskAnalyses.Remove(existing);
+        await db.SaveChangesAsync(ct);
+    }
+
+    var entity = new AgentDiskAnalysis
+    {
+        Id = Guid.NewGuid(),
+        AgentId = id,
+        MountPoint = mount.Length > 256 ? mount[..256] : mount,
+        Status = DiskAnalysisStatus.Pending,
+        MaxDepth = Math.Clamp(req.MaxDepth ?? 4, 1, 6),
+        RequestedAtUtc = DateTime.UtcNow,
+        UpdatedAtUtc = DateTime.UtcNow
+    };
+    db.AgentDiskAnalyses.Add(entity);
+    await WriteAuditAsync(db, principal, "TriggerDiskAnalysis", "Agent", id.ToString(), $"{agent.DisplayName} ({mount})", ct);
+    await db.SaveChangesAsync(ct);
+
+    return Results.Accepted(value: new
+    {
+        scanId = entity.Id,
+        mountPoint = entity.MountPoint,
+        status = entity.Status.ToString()
+    });
+}).RequireAuthorization(Constants.PolicyPowerUser);
+
+serversApi.MapGet("/{id:guid}/disk-analysis/export", async (
+    Guid id,
+    string mountPoint,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var match = await db.AgentDiskAnalyses.AsNoTracking()
+        .FirstOrDefaultAsync(x => x.AgentId == id && x.MountPoint == mountPoint, ct);
+    if (match is null) return Results.NotFound(new { error = "No disk analysis found for this mount point." });
+
+    StorageNodeDto? rootNode = null;
+    List<ExtensionStatDto> topExtensions = [];
+    List<LargestFileDto> largestFiles = [];
+    try { if (!string.IsNullOrWhiteSpace(match.TreeJson) && match.TreeJson != "{}") rootNode = JsonSerializer.Deserialize<StorageNodeDto>(match.TreeJson); } catch { }
+    try { topExtensions = JsonSerializer.Deserialize<List<ExtensionStatDto>>(match.ExtensionsJson) ?? []; } catch { }
+    try { largestFiles = JsonSerializer.Deserialize<List<LargestFileDto>>(match.LargestFilesJson) ?? []; } catch { }
+
+    var dto = new DiskAnalysisResultDto
+    {
+        ScanId = match.Id,
+        MountPoint = match.MountPoint,
+        Status = match.Status,
+        ErrorMessage = match.ErrorMessage,
+        TotalScannedBytes = match.TotalScannedBytes,
+        TotalFiles = match.TotalFiles,
+        TotalDirectories = match.TotalDirectories,
+        SkippedDirectories = match.SkippedDirectories,
+        IsPartial = match.IsPartial,
+        DurationMs = match.DurationMs,
+        StartedAtUtc = match.RequestedAtUtc,
+        CompletedAtUtc = match.CompletedAtUtc ?? match.UpdatedAtUtc,
+        RootNode = rootNode,
+        TopExtensions = topExtensions,
+        LargestFiles = largestFiles
+    };
+
+    var bytes = ExcelExportService.BuildDiskAnalysisWorkbook(agent, dto);
+    var safeMount = new string(mountPoint.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+    var fileName = $"{agent.Hostname}-disk-analysis-{safeMount}-{DateTime.UtcNow:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+});
+
 // ===== Excel (.xlsx) Export =====
 serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
@@ -963,3 +1113,4 @@ sealed record TestSmtpRequest(string ToAddress);
 sealed record InviteUserRequest(string Email, string Role);
 sealed record UpdateRoleRequest(string Role);
 sealed record UpdateUserStatusRequest(bool IsActive);
+sealed record TriggerDiskAnalysisRequest(string MountPoint, int? MaxDepth = 4);

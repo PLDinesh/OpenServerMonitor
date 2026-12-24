@@ -60,6 +60,12 @@ public sealed class MetricCollectionWorker(
                     snapshot.PhysicalDisks = await diskHealthCollector.CollectAsync(stoppingToken);
                 }
 
+                var completedScans = runtimeState.DrainDiskAnalysisResults();
+                if (completedScans.Count > 0)
+                {
+                    snapshot.DiskAnalysisResults = completedScans;
+                }
+
                 await buffer.EnqueueAsync(snapshot, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -198,6 +204,7 @@ public sealed class MetricPushWorker(
             var ingestResp = JsonSerializer.Deserialize<IngestResponseDto>(responseBody,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             runtimeState.ApplyConfig(ingestResp?.Config);
+            runtimeState.EnqueueDiskScans(ingestResp?.PendingDiskScans);
         }
 
         return true;
@@ -237,6 +244,42 @@ public sealed class BufferRetentionWorker(
             }
 
             await Task.Delay(TimeSpan.FromHours(1), stoppingToken);
+        }
+    }
+}
+
+public sealed class DiskSpaceAnalyzerWorker(
+    IDiskSpaceAnalyzer analyzer,
+    AgentRuntimeState runtimeState,
+    ILogger<DiskSpaceAnalyzerWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        logger.LogInformation("DiskSpaceAnalyzerWorker started (on-demand read-only scans).");
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (runtimeState.TryDequeueDiskScan(out var command))
+                {
+                    logger.LogInformation("Starting read-only disk space scan {ScanId} for {MountPoint} (MaxDepth={MaxDepth})",
+                        command.ScanId, command.MountPoint, command.MaxDepth);
+                    var result = await analyzer.AnalyzeAsync(command, stoppingToken);
+                    runtimeState.EnqueueDiskAnalysisResult(result);
+                    logger.LogInformation("Completed disk space scan {ScanId} for {MountPoint}: {Status} ({Files} files, {Bytes} bytes, {Duration}ms, Partial={Partial})",
+                        result.ScanId, result.MountPoint, result.Status, result.TotalFiles, result.TotalScannedBytes, result.DurationMs, result.IsPartial);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Unexpected error in DiskSpaceAnalyzerWorker.");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
         }
     }
 }

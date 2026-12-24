@@ -168,6 +168,27 @@ app.MapPost("/api/v1/ingest", async (
 
     await channel.EnqueueAsync(envelope, ct);
 
+    var pendingScans = await db.AgentDiskAnalyses
+        .Where(x => x.AgentId == agentId && x.Status == DiskAnalysisStatus.Pending)
+        .ToListAsync(ct);
+    var scanCommands = new List<DiskScanCommandDto>();
+    if (pendingScans.Count > 0)
+    {
+        foreach (var s in pendingScans)
+        {
+            s.Status = DiskAnalysisStatus.Running;
+            s.UpdatedAtUtc = now;
+            scanCommands.Add(new DiskScanCommandDto
+            {
+                ScanId = s.Id,
+                MountPoint = s.MountPoint,
+                MaxDepth = s.MaxDepth,
+                TimeoutSeconds = 120
+            });
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     return Results.Accepted(value: new IngestResponseDto
     {
         Accepted = true,
@@ -180,7 +201,8 @@ app.MapPost("/api/v1/ingest", async (
             LogCollectionEnabled = agent.LogCollectionEnabled,
             MinLogLevel = agent.MinLogLevel,
             LogChannels = ParseExcludedDisks(agent.LogChannelsJson)
-        }
+        },
+        PendingDiskScans = scanCommands
     });
 });
 

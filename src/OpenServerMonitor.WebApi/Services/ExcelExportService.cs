@@ -299,6 +299,81 @@ public static class ExcelExportService
         return ms.ToArray();
     }
 
+    public static byte[] BuildDiskAnalysisWorkbook(Agent agent, DiskAnalysisResultDto analysis)
+    {
+        using var wb = new XLWorkbook();
+
+        var summary = wb.Worksheets.Add("Summary");
+        summary.Cell(1, 1).Value = $"Storage Space Analysis — {agent.DisplayName} ({agent.Hostname})";
+        summary.Cell(1, 1).Style.Font.Bold = true;
+        summary.Cell(3, 1).Value = "Mount Point"; summary.Cell(3, 2).Value = analysis.MountPoint;
+        summary.Cell(4, 1).Value = "Status"; summary.Cell(4, 2).Value = analysis.Status.ToString();
+        summary.Cell(5, 1).Value = "Total Scanned (GB)"; summary.Cell(5, 2).Value = Math.Round(analysis.TotalScannedBytes / 1_073_741_824.0, 2);
+        summary.Cell(6, 1).Value = "Total Scanned (Bytes)"; summary.Cell(6, 2).Value = analysis.TotalScannedBytes;
+        summary.Cell(7, 1).Value = "Total Files"; summary.Cell(7, 2).Value = analysis.TotalFiles;
+        summary.Cell(8, 1).Value = "Total Directories"; summary.Cell(8, 2).Value = analysis.TotalDirectories;
+        summary.Cell(9, 1).Value = "Skipped Directories"; summary.Cell(9, 2).Value = analysis.SkippedDirectories;
+        summary.Cell(10, 1).Value = "Partial Result"; summary.Cell(10, 2).Value = analysis.IsPartial ? "Yes" : "No";
+        summary.Cell(11, 1).Value = "Duration (ms)"; summary.Cell(11, 2).Value = analysis.DurationMs;
+        summary.Cell(12, 1).Value = "Completed At (UTC)"; summary.Cell(12, 2).Value = analysis.CompletedAtUtc.ToString("u");
+        summary.Columns().AdjustToContents();
+
+        var wsFolders = wb.Worksheets.Add("TopFolders");
+        WriteHeaders(wsFolders, "Depth", "Name", "Path", "Type", "SizeGB", "SizeBytes", "FileCount", "PercentOfScanned");
+        var totalForPct = Math.Max(1L, analysis.TotalScannedBytes);
+        var folderRow = 2;
+        void WriteNode(StorageNodeDto node, int depth)
+        {
+            wsFolders.Cell(folderRow, 1).Value = depth;
+            wsFolders.Cell(folderRow, 2).Value = node.Name;
+            wsFolders.Cell(folderRow, 3).Value = node.Path;
+            wsFolders.Cell(folderRow, 4).Value = node.IsDirectory ? "Folder" : "File";
+            wsFolders.Cell(folderRow, 5).Value = Math.Round(node.SizeBytes / 1_073_741_824.0, 2);
+            wsFolders.Cell(folderRow, 6).Value = node.SizeBytes;
+            wsFolders.Cell(folderRow, 7).Value = node.FileCount;
+            wsFolders.Cell(folderRow, 8).Value = Math.Round((double)node.SizeBytes / totalForPct * 100.0, 2);
+            folderRow++;
+            foreach (var child in node.Children)
+                WriteNode(child, depth + 1);
+        }
+        if (analysis.RootNode is not null)
+            WriteNode(analysis.RootNode, 0);
+        wsFolders.Columns().AdjustToContents();
+
+        var wsTypes = wb.Worksheets.Add("FileTypes");
+        WriteHeaders(wsTypes, "Extension", "TotalGB", "TotalBytes", "FileCount", "PercentOfScanned");
+        for (var i = 0; i < analysis.TopExtensions.Count; i++)
+        {
+            var r = i + 2;
+            var e = analysis.TopExtensions[i];
+            wsTypes.Cell(r, 1).Value = e.Extension;
+            wsTypes.Cell(r, 2).Value = Math.Round(e.TotalBytes / 1_073_741_824.0, 2);
+            wsTypes.Cell(r, 3).Value = e.TotalBytes;
+            wsTypes.Cell(r, 4).Value = e.FileCount;
+            wsTypes.Cell(r, 5).Value = e.PercentOfScanned;
+        }
+        wsTypes.Columns().AdjustToContents();
+
+        var wsFiles = wb.Worksheets.Add("LargestFiles");
+        WriteHeaders(wsFiles, "Name", "FullPath", "Extension", "SizeGB", "SizeBytes", "LastModifiedUtc");
+        for (var i = 0; i < analysis.LargestFiles.Count; i++)
+        {
+            var r = i + 2;
+            var f = analysis.LargestFiles[i];
+            wsFiles.Cell(r, 1).Value = f.Name;
+            wsFiles.Cell(r, 2).Value = f.FullPath;
+            wsFiles.Cell(r, 3).Value = f.Extension;
+            wsFiles.Cell(r, 4).Value = Math.Round(f.SizeBytes / 1_073_741_824.0, 2);
+            wsFiles.Cell(r, 5).Value = f.SizeBytes;
+            wsFiles.Cell(r, 6).Value = f.LastModifiedUtc.ToString("u");
+        }
+        wsFiles.Columns().AdjustToContents();
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
     private static void WriteHeaders(IXLWorksheet sheet, params string[] headers)
     {
         for (var i = 0; i < headers.Length; i++)

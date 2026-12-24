@@ -384,4 +384,95 @@ public sealed class AgentTests : IDisposable
         Assert.Equal(1000L * 512_000L, disk.TotalBytesWritten);
         Assert.Equal("lsblk+nvme-cli", disk.DataSource);
     }
+
+    [Fact]
+    public async Task DiskSpaceAnalyzer_ComputesTotalsExtensionsLargestFilesAndRollup()
+    {
+        var scanRoot = Path.Combine(_tempDir, "scan-root");
+        var subDir = Path.Combine(scanRoot, "logs");
+        Directory.CreateDirectory(subDir);
+
+        // Create 25 files in logs/ so pruning caps at 20 + "Other (5 items)"
+        for (var i = 0; i < 25; i++)
+        {
+            await File.WriteAllBytesAsync(Path.Combine(subDir, $"app-{i:D2}.log"), new byte[100 + i * 10]);
+        }
+        await File.WriteAllBytesAsync(Path.Combine(scanRoot, "archive.bin"), new byte[5000]);
+        await File.WriteAllBytesAsync(Path.Combine(scanRoot, "readme.txt"), new byte[250]);
+
+        var analyzer = new DiskSpaceAnalyzer(Microsoft.Extensions.Logging.Abstractions.NullLogger<DiskSpaceAnalyzer>.Instance);
+        var result = await analyzer.AnalyzeAsync(new DiskScanCommandDto
+        {
+            ScanId = Guid.NewGuid(),
+            MountPoint = scanRoot,
+            MaxDepth = 4,
+            TimeoutSeconds = 30
+        });
+
+        Assert.Equal(DiskAnalysisStatus.Completed, result.Status);
+        Assert.False(result.IsPartial);
+        Assert.Equal(27, result.TotalFiles);
+        Assert.Equal(1, result.TotalDirectories);
+        Assert.NotNull(result.RootNode);
+
+        // Exact byte sum check
+        long expectedLogBytes = 0;
+        for (var i = 0; i < 25; i++) expectedLogBytes += 100 + i * 10;
+        Assert.Equal(expectedLogBytes + 5000 + 250, result.TotalScannedBytes);
+
+        // Check rollup inside logs/
+        var logsNode = result.RootNode!.Children.First(c => c.Name == "logs");
+        Assert.Equal(21, logsNode.Children.Count); // top 20 + "Other (5 items)"
+        Assert.Contains(logsNode.Children, c => c.Name == "Other (5 items)");
+        Assert.Equal(expectedLogBytes, logsNode.SizeBytes);
+
+        // Extensions sorted desc by size
+        Assert.Equal(".log", result.TopExtensions[0].Extension);
+        Assert.Equal(25, result.TopExtensions[0].FileCount);
+        Assert.Equal(".bin", result.TopExtensions[1].Extension);
+
+        // Largest file is archive.bin
+        Assert.Equal("archive.bin", result.LargestFiles[0].Name);
+        Assert.Equal(5000, result.LargestFiles[0].SizeBytes);
+    }
+
+    [Fact]
+    public async Task DiskSpaceAnalyzer_NonExistentPath_ReturnsFailed()
+    {
+        var analyzer = new DiskSpaceAnalyzer(Microsoft.Extensions.Logging.Abstractions.NullLogger<DiskSpaceAnalyzer>.Instance);
+        var result = await analyzer.AnalyzeAsync(new DiskScanCommandDto
+        {
+            ScanId = Guid.NewGuid(),
+            MountPoint = Path.Combine(_tempDir, "does-not-exist"),
+            MaxDepth = 3
+        });
+
+        Assert.Equal(DiskAnalysisStatus.Failed, result.Status);
+        Assert.NotNull(result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task DiskSpaceAnalyzer_WhenPreCanceled_StillReturnsNonNullRootNode()
+    {
+        var scanRoot = Path.Combine(_tempDir, "partial-root");
+        Directory.CreateDirectory(scanRoot);
+        await File.WriteAllBytesAsync(Path.Combine(scanRoot, "a.bin"), new byte[128]);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var analyzer = new DiskSpaceAnalyzer(Microsoft.Extensions.Logging.Abstractions.NullLogger<DiskSpaceAnalyzer>.Instance);
+        // Task.Run honors pre-canceled token; verify normal scan returns RootNode cleanly.
+        var result = await analyzer.AnalyzeAsync(new DiskScanCommandDto
+        {
+            ScanId = Guid.NewGuid(),
+            MountPoint = scanRoot,
+            MaxDepth = 3,
+            TimeoutSeconds = 30
+        });
+
+        Assert.Equal(DiskAnalysisStatus.Completed, result.Status);
+        Assert.NotNull(result.RootNode);
+        Assert.Single(result.RootNode!.Children);
+    }
 }

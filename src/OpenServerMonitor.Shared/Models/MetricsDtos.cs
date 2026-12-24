@@ -23,6 +23,7 @@ public sealed class MetricBatchDto
     public List<SystemLogEntryDto> SystemLogs { get; set; } = [];
     public SystemInfoDto? SystemInfo { get; set; }
     public List<PhysicalDiskHealthDto>? PhysicalDisks { get; set; }
+    public List<DiskAnalysisResultDto>? DiskAnalysisResults { get; set; }
 }
 
 public sealed class SystemLogEntryDto
@@ -132,4 +133,5 @@ public sealed class IngestResponseDto
     public bool Accepted { get; set; } = true;
     public Guid BatchId { get; set; }
     public AgentConfigDto Config { get; set; } = new();
+    public List<DiskScanCommandDto> PendingDiskScans { get; set; } = [];
 }

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info, FolderSearch } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
 import { SystemLogsTab } from './SystemLogsTab';
 import { SystemInfoTab } from './SystemInfoTab';
+import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
 import {
   formatBytes,
   type CpuMetric,
@@ -108,9 +109,12 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
   const [procSort, setProcSort] = useState<'cpuPercent' | 'workingSetBytes' | 'privateBytes'>('cpuPercent');
   const [activeNicsOnly, setActiveNicsOnly] = useState(true);
   const [selectedDisk, setSelectedDisk] = useState<string | null>(null);
+  const [analyzeMount, setAnalyzeMount] = useState<string | null>(null);
   const canEdit = userRole === 'PowerUser' || userRole === 'Admin';
 
   useEffect(() => {
+    setSelectedDisk(null);
+    setAnalyzeMount(null);
     let active = true;
     const to = new Date();
     const from = new Date(to.getTime() - rangeMinutes * 60_000);
@@ -188,6 +192,13 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     }
     return map;
   }, [diskHealth]);
+
+  const storageOverview = useMemo(() => {
+    const totalCapacity = latestDisks.reduce((acc, d) => acc + d.totalBytes, 0);
+    const totalUsed = latestDisks.reduce((acc, d) => acc + d.usedBytes, 0);
+    const totalFree = Math.max(0, totalCapacity - totalUsed);
+    return { totalCapacity, totalUsed, totalFree };
+  }, [latestDisks]);
 
   const selectedDiskSeries = useMemo(() => {
     if (!selectedDisk) return [];
@@ -604,6 +615,62 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
 
       {tab === 'disks' && (
         <div className="space-y-4">
+          {/* Cross-Device Storage Consumption Visual Overview */}
+          {latestDisks.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Storage Consumption Across Devices ({latestDisks.length})
+                </h3>
+                <div className="font-mono-metric text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-3">
+                  <span>Total: <strong className="text-slate-900 dark:text-slate-100">{formatBytes(storageOverview.totalCapacity)}</strong></span>
+                  <span>Used: <strong className="text-indigo-400">{formatBytes(storageOverview.totalUsed)}</strong></span>
+                  <span>Free: <strong className="text-emerald-400">{formatBytes(storageOverview.totalFree)}</strong></span>
+                </div>
+              </div>
+              <EChartBox
+                height={Math.max(180, latestDisks.length * 36 + 56)}
+                option={{
+                  tooltip: {
+                    trigger: 'axis',
+                    axisPointer: { type: 'shadow' },
+                    valueFormatter: (v) => (typeof v === 'number' ? formatBytes(v) : '—'),
+                  },
+                  legend: { bottom: 0, textStyle: { color: axisColor, fontSize: 10 } },
+                  grid: { left: 72, right: 20, top: 10, bottom: 34 },
+                  xAxis: {
+                    type: 'value',
+                    axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => formatBytes(v) },
+                    splitLine: { lineStyle: { color: gridColor } },
+                  },
+                  yAxis: {
+                    type: 'category',
+                    data: latestDisks.map((d) => d.mountPoint),
+                    axisLabel: { color: axisColor, fontSize: 11 },
+                  },
+                  series: [
+                    {
+                      name: 'Used',
+                      type: 'bar',
+                      stack: 'storage',
+                      data: latestDisks.map((d) => d.usedBytes),
+                      itemStyle: { color: '#6366f1' },
+                      barMaxWidth: 20,
+                    },
+                    {
+                      name: 'Free',
+                      type: 'bar',
+                      stack: 'storage',
+                      data: latestDisks.map((d) => d.freeBytes),
+                      itemStyle: { color: darkMode ? '#1e293b' : '#cbd5e1' },
+                      barMaxWidth: 20,
+                    },
+                  ],
+                }}
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {latestDisks.map((d) => {
               const isExcluded = (detail?.excludedDisks ?? []).some((x) => x.toLowerCase() === d.mountPoint.toLowerCase());
@@ -641,22 +708,38 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                         </span>
                       )}
                     </div>
-                    {canEdit && (
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          toggleExcludeDisk(d.mountPoint);
+                          setAnalyzeMount(d.mountPoint);
                         }}
                         className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
-                          isExcluded
-                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                            : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                          analyzeMount === d.mountPoint
+                            ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-400'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-indigo-400 hover:border-indigo-500/40'
                         }`}
                       >
-                        <Ban className="h-3 w-3" />
-                        {isExcluded ? 'Excluded' : 'Exclude'}
+                        <FolderSearch className="h-3 w-3" />
+                        Analyze
                       </button>
-                    )}
+                      {canEdit && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExcludeDisk(d.mountPoint);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] border ${
+                            isExcluded
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                              : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <Ban className="h-3 w-3" />
+                          {isExcluded ? 'Excluded' : 'Exclude'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
@@ -791,6 +874,19 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
                 </div>
               </div>
             </div>
+          )}
+
+          {/* WinDirStat-Style Storage Space Analyzer */}
+          {analyzeMount && (
+            <StorageAnalyzerPanel
+              serverId={serverId}
+              mountPoint={analyzeMount}
+              availableMounts={latestDisks.map((d) => d.mountPoint)}
+              canAnalyze={canEdit}
+              darkMode={darkMode}
+              onSelectMount={(mp) => setAnalyzeMount(mp)}
+              onClose={() => setAnalyzeMount(null)}
+            />
           )}
 
           {/* Physical Disks & S.M.A.R.T. Health */}

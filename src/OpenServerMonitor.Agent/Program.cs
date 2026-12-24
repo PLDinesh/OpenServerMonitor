@@ -98,6 +98,9 @@ else
     builder.Services.AddSingleton<IDiskHealthCollector, LinuxDiskHealthCollector>();
 }
 
+builder.Services.AddSingleton<IDiskSpaceAnalyzer, DiskSpaceAnalyzer>();
+builder.Services.AddHostedService<DiskSpaceAnalyzerWorker>();
+
 builder.Services.AddHttpClient<AwsImdsMetadataProvider>();
 builder.Services.AddHttpClient("ManagerClient", client =>
 {

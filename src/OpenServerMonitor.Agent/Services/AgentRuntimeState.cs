@@ -15,6 +15,9 @@ public sealed class AgentRuntimeState
     private bool _logCollectionEnabled = true;
     private SystemLogLevel _minLogLevel = SystemLogLevel.Warning;
     private List<string> _logChannels = ["System", "Application"];
+    private readonly Queue<DiskScanCommandDto> _pendingDiskScans = new();
+    private readonly HashSet<Guid> _seenDiskScanIds = [];
+    private readonly Queue<DiskAnalysisResultDto> _completedDiskScans = new();
 
     public AgentRuntimeState(IOptions<AgentOptions> options)
     {
@@ -63,6 +66,60 @@ public sealed class AgentRuntimeState
                 if (config.LogChannels is { Count: > 0 })
                     _logChannels = config.LogChannels;
             }
+        }
+    }
+
+    public void EnqueueDiskScans(IEnumerable<DiskScanCommandDto>? scans)
+    {
+        if (scans is null) return;
+        lock (_lock)
+        {
+            foreach (var scan in scans)
+            {
+                if (scan.ScanId == Guid.Empty || string.IsNullOrWhiteSpace(scan.MountPoint))
+                    continue;
+                if (_seenDiskScanIds.Add(scan.ScanId))
+                {
+                    _pendingDiskScans.Enqueue(scan);
+                }
+            }
+
+            if (_seenDiskScanIds.Count > 500)
+                _seenDiskScanIds.Clear();
+        }
+    }
+
+    public bool TryDequeueDiskScan(out DiskScanCommandDto command)
+    {
+        lock (_lock)
+        {
+            if (_pendingDiskScans.Count > 0)
+            {
+                command = _pendingDiskScans.Dequeue();
+                return true;
+            }
+        }
+        command = null!;
+        return false;
+    }
+
+    public void EnqueueDiskAnalysisResult(DiskAnalysisResultDto result)
+    {
+        lock (_lock)
+        {
+            _completedDiskScans.Enqueue(result);
+        }
+    }
+
+    public List<DiskAnalysisResultDto> DrainDiskAnalysisResults()
+    {
+        lock (_lock)
+        {
+            if (_completedDiskScans.Count == 0) return [];
+            var list = new List<DiskAnalysisResultDto>(_completedDiskScans.Count);
+            while (_completedDiskScans.Count > 0)
+                list.Add(_completedDiskScans.Dequeue());
+            return list;
         }
     }
 }

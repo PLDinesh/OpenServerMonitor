@@ -116,6 +116,48 @@ public sealed class MetricIngestionWorker(
             await db.SaveChangesAsync(ct);
         }
 
+        // Persist completed on-demand WinDirStat disk space analyses
+        foreach (var env in batch.Where(e => e.Batch.DiskAnalysisResults is { Count: > 0 }))
+        {
+            foreach (var res in env.Batch.DiskAnalysisResults!)
+            {
+                var existing = await db.AgentDiskAnalyses
+                    .FirstOrDefaultAsync(x => x.Id == res.ScanId || (x.AgentId == env.Batch.AgentId && x.MountPoint == res.MountPoint), ct);
+                if (existing is null)
+                {
+                    existing = new AgentDiskAnalysis
+                    {
+                        Id = res.ScanId == Guid.Empty ? Guid.NewGuid() : res.ScanId,
+                        AgentId = env.Batch.AgentId,
+                        MountPoint = res.MountPoint.Length > 256 ? res.MountPoint[..256] : res.MountPoint,
+                        RequestedAtUtc = res.StartedAtUtc.Kind == DateTimeKind.Utc
+                            ? res.StartedAtUtc
+                            : DateTime.SpecifyKind(res.StartedAtUtc, DateTimeKind.Utc)
+                    };
+                    db.AgentDiskAnalyses.Add(existing);
+                }
+
+                existing.Status = res.Status;
+                existing.ErrorMessage = res.ErrorMessage is not null && res.ErrorMessage.Length > 1024
+                    ? res.ErrorMessage[..1024]
+                    : res.ErrorMessage;
+                existing.TotalScannedBytes = res.TotalScannedBytes;
+                existing.TotalFiles = res.TotalFiles;
+                existing.TotalDirectories = res.TotalDirectories;
+                existing.SkippedDirectories = res.SkippedDirectories;
+                existing.IsPartial = res.IsPartial;
+                existing.DurationMs = res.DurationMs;
+                existing.TreeJson = res.RootNode is not null ? JsonSerializer.Serialize(res.RootNode) : "{}";
+                existing.ExtensionsJson = JsonSerializer.Serialize(res.TopExtensions);
+                existing.LargestFilesJson = JsonSerializer.Serialize(res.LargestFiles);
+                existing.CompletedAtUtc = res.CompletedAtUtc.Kind == DateTimeKind.Utc
+                    ? res.CompletedAtUtc
+                    : DateTime.SpecifyKind(res.CompletedAtUtc, DateTimeKind.Utc);
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+
         foreach (var env in batch)
         {
             var candidates = AlertEvaluationRules.Evaluate(env);
