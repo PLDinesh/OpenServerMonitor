@@ -20,6 +20,8 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
     public DbSet<AgentSystemInventory> AgentSystemInventories => Set<AgentSystemInventory>();
     public DbSet<AgentDiskHealth> AgentDiskHealths => Set<AgentDiskHealth>();
     public DbSet<AgentDiskAnalysis> AgentDiskAnalyses => Set<AgentDiskAnalysis>();
+    public DbSet<AgentServicesSnapshot> AgentServicesSnapshots => Set<AgentServicesSnapshot>();
+    public DbSet<AgentServiceLogRequest> AgentServiceLogRequests => Set<AgentServiceLogRequest>();
 
     public DbSet<CpuMetric> CpuMetrics => Set<CpuMetric>();
     public DbSet<MemoryMetric> MemoryMetrics => Set<MemoryMetric>();
@@ -136,6 +138,33 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<AgentServicesSnapshot>(e =>
+        {
+            e.ToTable("agent_services_snapshots");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.ServicesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.ScheduledTasksJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentServicesSnapshot>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AgentServiceLogRequest>(e =>
+        {
+            e.ToTable("agent_service_log_requests");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.ServiceName).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            e.Property(x => x.ErrorMessage).HasMaxLength(1024);
+            e.Property(x => x.LogsJson).HasColumnType("text").IsRequired();
+            e.HasIndex(x => new { x.AgentId, x.ServiceName }).IsUnique();
+            e.HasOne(x => x.Agent)
+                .WithMany()
+                .HasForeignKey(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<NotificationLog>(e =>
         {
             e.ToTable("notification_logs");
@@ -228,6 +257,33 @@ public sealed class OpenServerMonitorDbContext(DbContextOptions<OpenServerMonito
             e.Property(x => x.ExtensionsJson).HasColumnType("text").IsRequired();
             e.Property(x => x.LargestFilesJson).HasColumnType("text").IsRequired();
             e.HasIndex(x => new { x.AgentId, x.MountPoint }).IsUnique();
+            e.HasOne(x => x.Agent)
+                .WithMany()
+                .HasForeignKey(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AgentServicesSnapshot>(e =>
+        {
+            e.ToTable("agent_services_snapshots");
+            e.HasKey(x => x.AgentId);
+            e.Property(x => x.ServicesJson).HasColumnType("text").IsRequired();
+            e.Property(x => x.ScheduledTasksJson).HasColumnType("text").IsRequired();
+            e.HasOne(x => x.Agent)
+                .WithOne()
+                .HasForeignKey<AgentServicesSnapshot>(x => x.AgentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AgentServiceLogRequest>(e =>
+        {
+            e.ToTable("agent_service_log_requests");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.ServiceName).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            e.Property(x => x.ErrorMessage).HasMaxLength(1024);
+            e.Property(x => x.LogsJson).HasColumnType("text").IsRequired();
+            e.HasIndex(x => new { x.AgentId, x.ServiceName }).IsUnique();
             e.HasOne(x => x.Agent)
                 .WithMany()
                 .HasForeignKey(x => x.AgentId)

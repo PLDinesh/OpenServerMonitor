@@ -158,6 +158,60 @@ public sealed class MetricIngestionWorker(
             }
         }
 
+        // Upsert latest services & scheduled tasks snapshot when present (collected every ~5m)
+        foreach (var env in batch.Where(e => e.Batch.ServicesSnapshot is not null))
+        {
+            var snap = env.Batch.ServicesSnapshot!;
+            var existing = await db.AgentServicesSnapshots.FirstOrDefaultAsync(x => x.AgentId == env.Batch.AgentId, ct);
+            if (existing is null)
+            {
+                existing = new AgentServicesSnapshot { AgentId = env.Batch.AgentId };
+                db.AgentServicesSnapshots.Add(existing);
+            }
+            existing.OsType = snap.OsType != OsPlatformType.Unknown ? snap.OsType : env.Batch.OsType;
+            existing.ServicesJson = JsonSerializer.Serialize(snap.Services);
+            existing.ScheduledTasksJson = JsonSerializer.Serialize(snap.ScheduledTasks);
+            existing.TaskHistoryEnabled = snap.TaskHistoryEnabled;
+            existing.CollectedAtUtc = snap.CollectedAtUtc.Kind == DateTimeKind.Utc
+                ? snap.CollectedAtUtc
+                : DateTime.SpecifyKind(snap.CollectedAtUtc, DateTimeKind.Utc);
+            existing.UpdatedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+
+        // Persist completed on-demand per-service log fetches
+        foreach (var env in batch.Where(e => e.Batch.ServiceLogResults is { Count: > 0 }))
+        {
+            foreach (var res in env.Batch.ServiceLogResults!)
+            {
+                var existing = await db.AgentServiceLogRequests
+                    .FirstOrDefaultAsync(x => x.Id == res.RequestId || (x.AgentId == env.Batch.AgentId && x.ServiceName == res.ServiceName), ct);
+                if (existing is null)
+                {
+                    existing = new AgentServiceLogRequest
+                    {
+                        Id = res.RequestId == Guid.Empty ? Guid.NewGuid() : res.RequestId,
+                        AgentId = env.Batch.AgentId,
+                        ServiceName = res.ServiceName.Length > 256 ? res.ServiceName[..256] : res.ServiceName,
+                        RequestedAtUtc = res.CompletedAtUtc.Kind == DateTimeKind.Utc
+                            ? res.CompletedAtUtc
+                            : DateTime.SpecifyKind(res.CompletedAtUtc, DateTimeKind.Utc)
+                    };
+                    db.AgentServiceLogRequests.Add(existing);
+                }
+                existing.Status = res.Status;
+                existing.ErrorMessage = res.ErrorMessage is not null && res.ErrorMessage.Length > 1024
+                    ? res.ErrorMessage[..1024]
+                    : res.ErrorMessage;
+                existing.LogsJson = JsonSerializer.Serialize(res.Lines);
+                existing.CompletedAtUtc = res.CompletedAtUtc.Kind == DateTimeKind.Utc
+                    ? res.CompletedAtUtc
+                    : DateTime.SpecifyKind(res.CompletedAtUtc, DateTimeKind.Utc);
+                existing.UpdatedAtUtc = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+
         foreach (var env in batch)
         {
             var candidates = AlertEvaluationRules.Evaluate(env);

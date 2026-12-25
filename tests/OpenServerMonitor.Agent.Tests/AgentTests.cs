@@ -475,4 +475,103 @@ public sealed class AgentTests : IDisposable
         Assert.NotNull(result.RootNode);
         Assert.Single(result.RootNode!.Children);
     }
+
+    [Theory]
+    [InlineData("nginx.service", true)]
+    [InlineData("user@1000.service", true)]
+    [InlineData("W32Time", true)]
+    [InlineData("bad;rm -rf /", false)]
+    [InlineData("../etc/passwd", false)]
+    [InlineData("svc$(whoami)", false)]
+    public void ServiceParsers_IsValidUnitOrServiceName_ValidatesStrictly(string name, bool expected)
+    {
+        Assert.Equal(expected, ServiceParsers.IsValidUnitOrServiceName(name));
+    }
+
+    [Fact]
+    public void ServiceParsers_ParseSystemctlAndJournalctl_ExtractsStateAndLogs()
+    {
+        var unitFiles = ServiceParsers.ParseSystemctlUnitFiles("nginx.service enabled\nfoo.service disabled\n");
+        var json = """
+            [
+              {"unit":"nginx.service","load":"loaded","active":"active","sub":"running","description":"A high performance web server"},
+              {"unit":"foo.service","load":"loaded","active":"failed","sub":"failed","description":"Broken service"}
+            ]
+            """;
+
+        var services = ServiceParsers.ParseSystemctlUnitsJson(json, unitFiles);
+        Assert.Equal(2, services.Count);
+        Assert.Equal("enabled", services[0].StartupType);
+        Assert.False(services[0].IsFailed);
+        Assert.True(services[1].IsFailed);
+        Assert.Equal("disabled", services[1].StartupType);
+
+        var showOut = """
+            Id=nginx.service
+            MainPID=1234
+            MemoryCurrent=40960000
+            ExecMainStatus=0
+            Result=success
+
+            Id=foo.service
+            MainPID=0
+            ExecMainStatus=1
+            Result=exit-code
+            """;
+        ServiceParsers.ApplySystemctlShow(showOut, services);
+        Assert.Equal(1234, services[0].Pid);
+        Assert.Equal(40960000, services[0].MemoryBytes);
+        Assert.Contains("exit-code", services[1].FailureReason);
+
+        var journalLines = ServiceParsers.ParseJournalctlJsonLines(
+            "{\"__REALTIME_TIMESTAMP\":\"1700000000000000\",\"PRIORITY\":\"3\",\"MESSAGE\":\"bind() failed\"}");
+        Assert.Single(journalLines);
+        Assert.Equal("Error", journalLines[0].Level);
+        Assert.Equal("bind() failed", journalLines[0].Message);
+    }
+
+    [Fact]
+    public void ServiceParsers_ParseWindowsServicesAndTasksJson_CorrelatesFailureAndRunHistory()
+    {
+        var now = DateTime.UtcNow;
+        var json = """
+            {
+              "TaskHistoryEnabled": true,
+              "Services": [
+                {"Name":"Spooler","DisplayName":"Print Spooler","State":"Running","StartMode":"Auto","StartName":"LocalSystem","ProcessId":800,"Description":"Spools print jobs","ExitCode":0},
+                {"Name":"MyAppSvc","DisplayName":"My App Service","State":"Stopped","StartMode":"Auto","StartName":"NT AUTHORITY\\NetworkService","ProcessId":0,"Description":"App","ExitCode":1067}
+              ],
+              "ScmEvents": [
+                {"TimeCreated":"2026-12-25T10:00:00Z","Id":7034,"LevelDisplayName":"Error","Message":"The My App Service service terminated unexpectedly."}
+              ],
+              "Tasks": [
+                {"TaskName":"BackupJob","TaskPath":"\\Custom\\","State":"Ready","Author":"Admin","Description":"Daily backup","LastRunTime":"2026-12-25T02:00:00Z","NextRunTime":"2026-12-26T02:00:00Z","LastTaskResult":0,"NumberOfMissedRuns":0,"ActionsSummary":"backup.exe"}
+              ],
+              "TaskEvents": [
+                {"TimeCreated":"2026-12-25T02:05:00Z","Id":102,"TaskName":"\\Custom\\BackupJob","ResultCode":"0","Message":"Task Scheduler successfully finished \\Custom\\BackupJob."}
+              ]
+            }
+            """;
+
+        var snap = ServiceParsers.ParseWindowsServicesAndTasksJson(json, now);
+        Assert.True(snap.TaskHistoryEnabled);
+        Assert.Equal(2, snap.Services.Count);
+        Assert.False(snap.Services[0].IsFailed);
+        Assert.True(snap.Services[1].IsFailed);
+        Assert.Contains("terminated unexpectedly", snap.Services[1].FailureReason);
+        Assert.Single(snap.Services[1].RecentLogs);
+
+        Assert.Single(snap.ScheduledTasks);
+        Assert.Equal("0x0 (Success)", snap.ScheduledTasks[0].LastTaskResultText);
+        Assert.Single(snap.ScheduledTasks[0].RunHistory);
+        Assert.Equal("Completed", snap.ScheduledTasks[0].RunHistory[0].Outcome);
+    }
+
+    [Fact]
+    public void ServiceParsers_DescribeTaskResult_FormatsKnownAndUnknownCodes()
+    {
+        Assert.Equal("0x0 (Success)", ServiceParsers.DescribeTaskResult(0));
+        Assert.Equal("0x41301 (Currently Running)", ServiceParsers.DescribeTaskResult(0x41301));
+        Assert.Equal("0x80070005 (Access Denied)", ServiceParsers.DescribeTaskResult(0x80070005));
+    }
 }

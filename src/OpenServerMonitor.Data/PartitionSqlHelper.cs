@@ -304,6 +304,30 @@ public static class PartitionSqlHelper
             "UpdatedAtUtc" timestamp with time zone NOT NULL
         );
         CREATE UNIQUE INDEX IF NOT EXISTS "IX_agent_disk_analyses_AgentId_MountPoint" ON agent_disk_analyses ("AgentId", "MountPoint");
+
+        CREATE TABLE IF NOT EXISTS agent_services_snapshots (
+            "AgentId" uuid PRIMARY KEY REFERENCES agents("Id") ON DELETE CASCADE,
+            "OsType" integer NOT NULL,
+            "ServicesJson" text NOT NULL,
+            "ScheduledTasksJson" text NOT NULL,
+            "TaskHistoryEnabled" boolean NOT NULL DEFAULT true,
+            "CollectedAtUtc" timestamp with time zone NOT NULL,
+            "UpdatedAtUtc" timestamp with time zone NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_service_log_requests (
+            "Id" uuid PRIMARY KEY,
+            "AgentId" uuid NOT NULL REFERENCES agents("Id") ON DELETE CASCADE,
+            "ServiceName" character varying(256) NOT NULL,
+            "MaxLines" integer NOT NULL,
+            "Status" character varying(32) NOT NULL,
+            "ErrorMessage" character varying(1024),
+            "LogsJson" text NOT NULL,
+            "RequestedAtUtc" timestamp with time zone NOT NULL,
+            "CompletedAtUtc" timestamp with time zone,
+            "UpdatedAtUtc" timestamp with time zone NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_agent_service_log_requests_AgentId_ServiceName" ON agent_service_log_requests ("AgentId", "ServiceName");
         """;
 
     private const string CreatePartitionedMetricTablesSql = """

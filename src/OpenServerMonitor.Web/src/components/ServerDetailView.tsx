@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info, FolderSearch } from 'lucide-react';
+import { Cpu, MemoryStick, ListTree, Users, HardDrive, Network, Ban, Settings2, ScrollText, X, Info, FolderSearch, Cog } from 'lucide-react';
 import { apiFetch } from '../api';
 import { EChartBox } from './EChartBox';
 import { SystemLogsTab } from './SystemLogsTab';
 import { SystemInfoTab } from './SystemInfoTab';
 import { StorageAnalyzerPanel } from './StorageAnalyzerPanel';
+import { ServicesTab } from './ServicesTab';
 import {
   formatBytes,
   type CpuMetric,
@@ -19,7 +20,7 @@ import {
   type UserRole,
 } from '../types';
 
-type TabKey = 'cpu' | 'memory' | 'processes' | 'sessions' | 'disks' | 'network' | 'logs' | 'sysinfo';
+type TabKey = 'cpu' | 'memory' | 'processes' | 'sessions' | 'disks' | 'network' | 'services' | 'logs' | 'sysinfo';
 
 const NIC_PALETTE = [
   '#0ea5e9', // Sky
@@ -295,6 +296,7 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
     { key: 'sessions', label: `Sessions (${sessions.length})`, icon: <Users className="h-3.5 w-3.5" /> },
     { key: 'disks', label: `Disks (${latestDisks.length})`, icon: <HardDrive className="h-3.5 w-3.5" /> },
     { key: 'network', label: 'Network', icon: <Network className="h-3.5 w-3.5" /> },
+    { key: 'services', label: 'Services', icon: <Cog className="h-3.5 w-3.5" /> },
     { key: 'logs', label: 'System Logs', icon: <ScrollText className="h-3.5 w-3.5" /> },
     { key: 'sysinfo', label: 'System Info', icon: <Info className="h-3.5 w-3.5" /> },
   ];
@@ -1104,6 +1106,10 @@ export function ServerDetailView({ serverId, rangeMinutes, userRole, darkMode, o
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'services' && (
+        <ServicesTab serverId={serverId} darkMode={darkMode} />
       )}
 
       {tab === 'logs' && (

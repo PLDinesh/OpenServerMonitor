@@ -183,6 +183,73 @@ export interface DiskAnalysisResponse {
   detail?: DiskAnalysisDetail | null;
 }
 
+export interface ServiceLogLine {
+  timestampUtc: string;
+  level: 'Critical' | 'Error' | 'Warning' | 'Information' | string;
+  eventId: number;
+  message: string;
+}
+
+export interface ServiceItem {
+  name: string;
+  displayName: string;
+  description: string;
+  status: string;
+  subState: string;
+  startupType: string;
+  account: string;
+  pid?: number | null;
+  memoryBytes?: number | null;
+  exitCode?: number | null;
+  isFailed: boolean;
+  failureReason: string;
+  startedAtUtc?: string | null;
+  recentLogs: ServiceLogLine[];
+}
+
+export interface ScheduledTaskRun {
+  timestampUtc: string;
+  eventId: number;
+  outcome: string;
+  resultCode: string;
+  message: string;
+}
+
+export interface ScheduledTaskItem {
+  name: string;
+  path: string;
+  state: string;
+  description: string;
+  author: string;
+  lastRunTimeUtc?: string | null;
+  nextRunTimeUtc?: string | null;
+  lastTaskResult?: number | null;
+  lastTaskResultText: string;
+  numberOfMissedRuns: number;
+  actionsSummary: string;
+  runHistory: ScheduledTaskRun[];
+}
+
+export interface ServicesResponse {
+  available: boolean;
+  osType: string;
+  collectedAtUtc?: string | null;
+  taskHistoryEnabled: boolean;
+  services: ServiceItem[];
+  scheduledTasks: ScheduledTaskItem[];
+}
+
+export interface ServiceLogFetchResponse {
+  available: boolean;
+  requestId?: string;
+  serviceName?: string;
+  status: 'None' | 'Pending' | 'Running' | 'Completed' | 'Failed' | string;
+  errorMessage?: string | null;
+  requestedAtUtc?: string;
+  completedAtUtc?: string | null;
+  lines: ServiceLogLine[];
+}
+
 export interface ProcessMetric {
   recordedAtUtc: string;
   pid: number;

@@ -204,4 +204,44 @@ public sealed class WebApiTests
         Assert.Equal(".dll", wb.Worksheet("FileTypes").Cell(2, 1).GetString());
         Assert.Equal("pagefile.sys", wb.Worksheet("LargestFiles").Cell(2, 1).GetString());
     }
+
+    [Fact]
+    public void ExcelExportService_BuildServicesWorkbook_ContainsServicesTasksAndHistorySheets()
+    {
+        var agent = new Agent { Hostname = "win-01", DisplayName = "Windows 01" };
+        var now = DateTime.UtcNow;
+        var snap = new ServicesSnapshotDto
+        {
+            OsType = OsPlatformType.Windows,
+            CollectedAtUtc = now,
+            Services =
+            [
+                new ServiceItemDto { Name = "MySvc", DisplayName = "My Service", Status = "Stopped", StartupType = "Auto", ExitCode = 1067, IsFailed = true, FailureReason = "Crashed" }
+            ],
+            ScheduledTasks =
+            [
+                new ScheduledTaskDto
+                {
+                    Name = "NightlyBackup",
+                    Path = "\\Ops\\",
+                    State = "Ready",
+                    LastTaskResult = 0,
+                    LastTaskResultText = "0x0 (Success)",
+                    RunHistory = [new ScheduledTaskRunDto { TimestampUtc = now, EventId = 102, Outcome = "Completed", ResultCode = "0", Message = "Done" }]
+                }
+            ]
+        };
+
+        var bytes = ExcelExportService.BuildServicesWorkbook(agent, snap);
+        using var ms = new MemoryStream(bytes);
+        using var wb = new XLWorkbook(ms);
+
+        Assert.Equal(3, wb.Worksheets.Count);
+        Assert.True(wb.Worksheets.Contains("Services"));
+        Assert.True(wb.Worksheets.Contains("ScheduledTasks"));
+        Assert.True(wb.Worksheets.Contains("TaskRunHistory"));
+        Assert.Equal("Crashed", wb.Worksheet("Services").Cell(2, 11).GetString());
+        Assert.Equal("NightlyBackup", wb.Worksheet("ScheduledTasks").Cell(2, 1).GetString());
+        Assert.Equal("Completed", wb.Worksheet("TaskRunHistory").Cell(2, 5).GetString());
+    }
 }

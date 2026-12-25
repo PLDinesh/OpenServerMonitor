@@ -706,6 +706,133 @@ serversApi.MapGet("/{id:guid}/disk-analysis/export", async (
     return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
 });
 
+// ===== Services & Scheduled Tasks (Linux systemd / Windows Services + Tasks) =====
+serversApi.MapGet("/{id:guid}/services", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var row = await db.AgentServicesSnapshots.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    if (row is null)
+    {
+        return Results.Ok(new
+        {
+            available = false,
+            osType = "Unknown",
+            taskHistoryEnabled = true,
+            services = Array.Empty<ServiceItemDto>(),
+            scheduledTasks = Array.Empty<ScheduledTaskDto>()
+        });
+    }
+
+    List<ServiceItemDto> services;
+    List<ScheduledTaskDto> tasks;
+    try { services = JsonSerializer.Deserialize<List<ServiceItemDto>>(row.ServicesJson) ?? []; }
+    catch { services = []; }
+    try { tasks = JsonSerializer.Deserialize<List<ScheduledTaskDto>>(row.ScheduledTasksJson) ?? []; }
+    catch { tasks = []; }
+
+    return Results.Ok(new
+    {
+        available = true,
+        osType = row.OsType.ToString(),
+        collectedAtUtc = row.CollectedAtUtc,
+        taskHistoryEnabled = row.TaskHistoryEnabled,
+        services,
+        scheduledTasks = tasks
+    });
+});
+
+serversApi.MapGet("/{id:guid}/services/logs", async (Guid id, string name, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(name))
+        return Results.BadRequest(new { error = "Service name query parameter 'name' is required." });
+
+    var trimmed = name.Trim();
+    var req = await db.AgentServiceLogRequests.AsNoTracking()
+        .FirstOrDefaultAsync(x => x.AgentId == id && x.ServiceName == trimmed, ct);
+
+    if (req is null)
+        return Results.Ok(new { available = false, status = "None", lines = Array.Empty<ServiceLogLineDto>() });
+
+    List<ServiceLogLineDto> lines;
+    try { lines = JsonSerializer.Deserialize<List<ServiceLogLineDto>>(req.LogsJson) ?? []; }
+    catch { lines = []; }
+
+    return Results.Ok(new
+    {
+        available = true,
+        requestId = req.Id,
+        serviceName = req.ServiceName,
+        status = req.Status,
+        errorMessage = req.ErrorMessage,
+        requestedAtUtc = req.RequestedAtUtc,
+        completedAtUtc = req.CompletedAtUtc,
+        lines
+    });
+});
+
+// Any authenticated user (ReadOnly, PowerUser, Admin) can fetch read-only service logs.
+serversApi.MapPost("/{id:guid}/services/logs", async (
+    Guid id,
+    FetchServiceLogsRequest req,
+    OpenServerMonitorDbContext db,
+    CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.ServiceName))
+        return Results.BadRequest(new { error = "ServiceName is required." });
+
+    var agentExists = await db.Agents.AsNoTracking().AnyAsync(a => a.Id == id, ct);
+    if (!agentExists) return Results.NotFound();
+
+    var trimmed = req.ServiceName.Trim();
+    var existing = await db.AgentServiceLogRequests
+        .FirstOrDefaultAsync(x => x.AgentId == id && x.ServiceName == trimmed, ct);
+    if (existing is not null)
+    {
+        db.AgentServiceLogRequests.Remove(existing);
+        await db.SaveChangesAsync(ct);
+    }
+
+    var entity = new AgentServiceLogRequest
+    {
+        Id = Guid.NewGuid(),
+        AgentId = id,
+        ServiceName = trimmed.Length > 256 ? trimmed[..256] : trimmed,
+        MaxLines = Math.Clamp(req.MaxLines ?? 100, 10, 500),
+        Status = "Pending",
+        RequestedAtUtc = DateTime.UtcNow,
+        UpdatedAtUtc = DateTime.UtcNow
+    };
+    db.AgentServiceLogRequests.Add(entity);
+    await db.SaveChangesAsync(ct);
+
+    return Results.Accepted(value: new
+    {
+        requestId = entity.Id,
+        serviceName = entity.ServiceName,
+        status = entity.Status
+    });
+});
+
+serversApi.MapGet("/{id:guid}/services/export", async (Guid id, OpenServerMonitorDbContext db, CancellationToken ct) =>
+{
+    var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+    if (agent is null) return Results.NotFound();
+
+    var row = await db.AgentServicesSnapshots.AsNoTracking().FirstOrDefaultAsync(x => x.AgentId == id, ct);
+    var snapshot = new ServicesSnapshotDto { OsType = agent.OsType };
+    if (row is not null)
+    {
+        snapshot.OsType = row.OsType;
+        snapshot.CollectedAtUtc = row.CollectedAtUtc;
+        snapshot.TaskHistoryEnabled = row.TaskHistoryEnabled;
+        try { snapshot.Services = JsonSerializer.Deserialize<List<ServiceItemDto>>(row.ServicesJson) ?? []; } catch { }
+        try { snapshot.ScheduledTasks = JsonSerializer.Deserialize<List<ScheduledTaskDto>>(row.ScheduledTasksJson) ?? []; } catch { }
+    }
+
+    var bytes = ExcelExportService.BuildServicesWorkbook(agent, snapshot);
+    var fileName = $"{agent.Hostname}-services-{DateTime.UtcNow:yyyyMMdd}.xlsx";
+    return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+});
+
 // ===== Excel (.xlsx) Export =====
 serversApi.MapGet("/{id:guid}/export", async (Guid id, DateTime? from, DateTime? to, OpenServerMonitorDbContext db, CancellationToken ct) =>
 {
@@ -1114,3 +1241,4 @@ sealed record InviteUserRequest(string Email, string Role);
 sealed record UpdateRoleRequest(string Role);
 sealed record UpdateUserStatusRequest(bool IsActive);
 sealed record TriggerDiskAnalysisRequest(string MountPoint, int? MaxDepth = 4);
+sealed record FetchServiceLogsRequest(string ServiceName, int? MaxLines = 100);
