@@ -14,8 +14,8 @@ jobs:
   test-dotnet:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
       - run: dotnet restore OpenServerMonitor.slnx
@@ -28,15 +28,15 @@ jobs:
       run:
         working-directory: src/OpenServerMonitor.Web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: src/OpenServerMonitor.Web/package-lock.json
       - run: npm ci
       - run: npm run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: openservermonitor-web
           path: src/OpenServerMonitor.Web/dist
@@ -53,11 +53,11 @@ jobs:
           - rid: linux-arm64
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: openservermonitor-web
           path: publish/web-ui
@@ -87,7 +87,7 @@ jobs:
           nfpm pkg -f /tmp/nfpm-web.yaml -p deb -t dist/linux/
           nfpm pkg -f /tmp/nfpm-web.yaml -p rpm -t dist/linux/
           (cd dist/linux && sha256sum *.deb *.rpm > "SHA256SUMS-${RID}.txt")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux-packages-${{ matrix.rid }}
           path: dist/linux/*
@@ -97,11 +97,11 @@ jobs:
     needs: [ test-dotnet, build-web ]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: openservermonitor-web
           path: publish/web-win-x64/wwwroot
@@ -119,7 +119,7 @@ jobs:
           iscc /DMyAppVersion=$pkgVersion packaging\windows\manager.iss
           iscc /DMyAppVersion=$pkgVersion packaging\windows\web.iss
           Get-FileHash dist\windows\*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File dist\windows\SHA256SUMS-win-x64.txt -Encoding ascii
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-installers
           path: dist/windows/*
@@ -131,7 +131,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Combine checksums & create release
@@ -139,6 +139,6 @@ jobs:
           mkdir -p release-files
           find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' \) -exec cp {} release-files/ \;
           (cd release-files && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: release-files/*

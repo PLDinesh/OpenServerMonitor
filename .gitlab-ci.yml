@@ -15,7 +15,7 @@ dotnet-test:
 
 web-build:
   stage: test
-  image: node:22-alpine
+  image: node:24-alpine
   script:
     - cd src/OpenServerMonitor.Web
     - npm ci
