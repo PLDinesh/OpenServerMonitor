@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
@@ -245,7 +247,60 @@ public static partial class ServiceParsers
         return lines;
     }
 
-    public static ServicesSnapshotDto ParseWindowsServicesAndTasksJson(string json, DateTime collectedAtUtc)
+    public static async Task<string> RunPowerShellEncodedAsync(
+        string script,
+        int timeoutMs = 30_000,
+        ILogger? logger = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var fullScript = "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + script;
+            var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(fullScript));
+            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -EncodedCommand {encoded}")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                logger?.LogWarning("Failed to start powershell.exe for read-only service collection.");
+                return string.Empty;
+            }
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeoutMs);
+
+            var outTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var errTask = proc.StandardError.ReadToEndAsync(cts.Token);
+            await Task.WhenAll(outTask, errTask);
+            await proc.WaitForExitAsync(cts.Token);
+
+            var stdout = outTask.Result;
+            var stderr = errTask.Result;
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+            {
+                var errPreview = string.IsNullOrWhiteSpace(stderr) ? "<none>" : (stderr.Length > 400 ? stderr[..400] : stderr);
+                logger?.LogWarning("PowerShell exited with code {ExitCode} (stdoutLen={OutLen}, stderr={Err})",
+                    proc.ExitCode, stdout.Length, errPreview);
+            }
+
+            return stdout;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "PowerShell execution failed or timed out after {TimeoutMs}ms.", timeoutMs);
+            return string.Empty;
+        }
+    }
+
+    public static ServicesSnapshotDto ParseWindowsServicesAndTasksJson(string json, DateTime collectedAtUtc, ILogger? logger = null)
     {
         var snapshot = new ServicesSnapshotDto
         {
@@ -255,9 +310,17 @@ public static partial class ServiceParsers
 
         if (string.IsNullOrWhiteSpace(json)) return snapshot;
 
+        var trimmed = json.Trim().TrimStart('\uFEFF');
+        var firstBrace = trimmed.IndexOf('{');
+        var lastBrace = trimmed.LastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace)
+        {
+            trimmed = trimmed[firstBrace..(lastBrace + 1)];
+        }
+
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
 
             if (root.TryGetProperty("TaskHistoryEnabled", out var thElem) && thElem.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -375,7 +438,10 @@ public static partial class ServiceParsers
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Failed parsing Windows services/tasks JSON (len={Len})", json.Length);
+        }
 
         return snapshot;
     }
@@ -620,16 +686,63 @@ public sealed class WindowsServiceCollector(ILogger<WindowsServiceCollector> log
     public async Task<ServicesSnapshotDto> CollectAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
-        const string psCmd =
-            "-NoProfile -NonInteractive -Command \"" +
-            "$svcs = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Select-Object Name,DisplayName,State,StartMode,StartName,ProcessId,Description,ExitCode); " +
-            "$scm = @(); try { $scm = @(Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Service Control Manager'; Id=@(7000,7001,7023,7024,7031,7034) } -MaxEvents 150 -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ TimeCreated=$_.TimeCreated.ToUniversalTime().ToString('o'); Id=$_.Id; LevelDisplayName=$_.LevelDisplayName; Message=$_.Message } }) } catch {}; " +
-            "$tasks = @(); try { $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $i = $null; try { $i = $_ | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue } catch {}; $act = ($_.Actions | ForEach-Object { $_.Execute }) -join ', '; [pscustomobject]@{ TaskName=$_.TaskName; TaskPath=$_.TaskPath; State=[string]$_.State; Author=[string]$_.Author; Description=[string]$_.Description; LastRunTime=if($i -and $i.LastRunTime){$i.LastRunTime.ToUniversalTime().ToString('o')}else{$null}; NextRunTime=if($i -and $i.NextRunTime){$i.NextRunTime.ToUniversalTime().ToString('o')}else{$null}; LastTaskResult=if($i){$i.LastTaskResult}else{$null}; NumberOfMissedRuns=if($i){$i.NumberOfMissedRuns}else{0}; ActionsSummary=$act } }) } catch {}; " +
-            "$histEnabled = $false; $tev = @(); try { $li = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational' -ErrorAction SilentlyContinue; if($li -and $li.IsEnabled){ $histEnabled = $true; $tev = @(Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-TaskScheduler/Operational'; Id=@(100,102,103,111,200,201) } -MaxEvents 300 -ErrorAction SilentlyContinue | ForEach-Object { $tn = if($_.Properties.Count -gt 0){[string]$_.Properties[0].Value}else{''}; $rc = if($_.Properties.Count -gt 2){[string]$_.Properties[2].Value}else{''}; [pscustomobject]@{ TimeCreated=$_.TimeCreated.ToUniversalTime().ToString('o'); Id=$_.Id; TaskName=$tn; ResultCode=$rc; Message=$_.Message } }) } } catch {}; " +
-            "[pscustomobject]@{ Services=$svcs; ScmEvents=$scm; Tasks=$tasks; TaskEvents=$tev; TaskHistoryEnabled=$histEnabled } | ConvertTo-Json -Depth 4 -Compress\"";
+        const string script = """
+            $svcs = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Select-Object Name,DisplayName,State,StartMode,StartName,ProcessId,Description,ExitCode)
+            $scm = @()
+            try {
+                $scm = @(Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Service Control Manager'; Id=@(7000,7001,7023,7024,7031,7034) } -MaxEvents 150 -ErrorAction SilentlyContinue | ForEach-Object {
+                    [pscustomobject]@{
+                        TimeCreated = $_.TimeCreated.ToUniversalTime().ToString('o')
+                        Id = $_.Id
+                        LevelDisplayName = $_.LevelDisplayName
+                        Message = $_.Message
+                    }
+                })
+            } catch {}
+            $tasks = @()
+            try {
+                $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
+                    $i = $null
+                    try { $i = $_ | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue } catch {}
+                    $act = ($_.Actions | ForEach-Object { $_.Execute }) -join ', '
+                    [pscustomobject]@{
+                        TaskName = $_.TaskName
+                        TaskPath = $_.TaskPath
+                        State = [string]$_.State
+                        Author = [string]$_.Author
+                        Description = [string]$_.Description
+                        LastRunTime = if ($i -and $i.LastRunTime) { $i.LastRunTime.ToUniversalTime().ToString('o') } else { $null }
+                        NextRunTime = if ($i -and $i.NextRunTime) { $i.NextRunTime.ToUniversalTime().ToString('o') } else { $null }
+                        LastTaskResult = if ($i) { $i.LastTaskResult } else { $null }
+                        NumberOfMissedRuns = if ($i) { $i.NumberOfMissedRuns } else { 0 }
+                        ActionsSummary = $act
+                    }
+                })
+            } catch {}
+            $histEnabled = $false
+            $tev = @()
+            try {
+                $li = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational' -ErrorAction SilentlyContinue
+                if ($li -and $li.IsEnabled) {
+                    $histEnabled = $true
+                    $tev = @(Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-TaskScheduler/Operational'; Id=@(100,102,103,111,200,201) } -MaxEvents 300 -ErrorAction SilentlyContinue | ForEach-Object {
+                        $tn = if ($_.Properties.Count -gt 0) { [string]$_.Properties[0].Value } else { '' }
+                        $rc = if ($_.Properties.Count -gt 2) { [string]$_.Properties[2].Value } else { '' }
+                        [pscustomobject]@{
+                            TimeCreated = $_.TimeCreated.ToUniversalTime().ToString('o')
+                            Id = $_.Id
+                            TaskName = $tn
+                            ResultCode = $rc
+                            Message = $_.Message
+                        }
+                    })
+                }
+            } catch {}
+            [pscustomobject]@{ Services = $svcs; ScmEvents = $scm; Tasks = $tasks; TaskEvents = $tev; TaskHistoryEnabled = $histEnabled } | ConvertTo-Json -Depth 4 -Compress
+            """;
 
-        var json = await SystemInfoParsers.RunReadOnlyCommandAsync("powershell.exe", psCmd, 30_000, cancellationToken);
-        var snapshot = ServiceParsers.ParseWindowsServicesAndTasksJson(json, now);
+        var json = await ServiceParsers.RunPowerShellEncodedAsync(script, 30_000, logger, cancellationToken);
+        var snapshot = ServiceParsers.ParseWindowsServicesAndTasksJson(json, now, logger);
 
         snapshot.Services = snapshot.Services
             .OrderByDescending(s => s.IsFailed)
@@ -642,6 +755,9 @@ public sealed class WindowsServiceCollector(ILogger<WindowsServiceCollector> log
             .ThenBy(t => t.Path, StringComparer.OrdinalIgnoreCase)
             .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        logger.LogInformation("Collected Windows services snapshot: {Services} services, {Tasks} scheduled tasks (TaskHistoryEnabled={History})",
+            snapshot.Services.Count, snapshot.ScheduledTasks.Count, snapshot.TaskHistoryEnabled);
 
         return snapshot;
     }
@@ -666,16 +782,23 @@ public sealed class WindowsServiceCollector(ILogger<WindowsServiceCollector> log
         {
             var maxLines = Math.Clamp(command.MaxLines, 10, 500);
             var safeName = command.ServiceName.Replace("'", "''");
-            var psCmd =
-                $"-NoProfile -NonInteractive -Command \"" +
-                $"$term = '{safeName}'; " +
-                $"$disp = try {{ (Get-Service -Name $term -ErrorAction SilentlyContinue).DisplayName }} catch {{ '' }}; " +
-                $"$ev = @(Get-WinEvent -FilterHashtable @{{ LogName=@('System','Application') }} -MaxEvents 600 -ErrorAction SilentlyContinue | " +
-                $"Where-Object {{ ($_.Message -and ($_.Message -like ('*' + $term + '*') -or ($disp -and $_.Message -like ('*' + $disp + '*')))) -or ($_.ProviderName -like ('*' + $term + '*')) }} | " +
-                $"Select-Object -First {maxLines} | ForEach-Object {{ [pscustomobject]@{{ TimeCreated=$_.TimeCreated.ToUniversalTime().ToString('o'); Id=$_.Id; LevelDisplayName=$_.LevelDisplayName; Message=$_.Message }} }}); " +
-                $"$ev | ConvertTo-Json -Compress\"";
+            var script = $$"""
+                $term = '{{safeName}}'
+                $disp = try { (Get-Service -Name $term -ErrorAction SilentlyContinue).DisplayName } catch { '' }
+                $ev = @(Get-WinEvent -FilterHashtable @{ LogName=@('System','Application') } -MaxEvents 600 -ErrorAction SilentlyContinue |
+                    Where-Object { ($_.Message -and ($_.Message -like ('*' + $term + '*') -or ($disp -and $_.Message -like ('*' + $disp + '*')))) -or ($_.ProviderName -like ('*' + $term + '*')) } |
+                    Select-Object -First {{maxLines}} | ForEach-Object {
+                        [pscustomobject]@{
+                            TimeCreated = $_.TimeCreated.ToUniversalTime().ToString('o')
+                            Id = $_.Id
+                            LevelDisplayName = $_.LevelDisplayName
+                            Message = $_.Message
+                        }
+                    })
+                $ev | ConvertTo-Json -Compress
+                """;
 
-            var json = await SystemInfoParsers.RunReadOnlyCommandAsync("powershell.exe", psCmd, 20_000, cancellationToken);
+            var json = await ServiceParsers.RunPowerShellEncodedAsync(script, 20_000, logger, cancellationToken);
             result.Lines = ServiceParsers.ParseWindowsServiceLogJson(json);
             result.Status = "Completed";
             result.CompletedAtUtc = DateTime.UtcNow;
