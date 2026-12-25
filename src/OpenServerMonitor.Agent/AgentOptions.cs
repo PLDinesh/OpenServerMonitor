@@ -13,6 +13,7 @@ public sealed class AgentOptions
     public int PushIntervalSeconds { get; set; } = 15;
     public int InventoryIntervalMinutes { get; set; } = 360; // 6 hours
     public int DiskHealthIntervalMinutes { get; set; } = 15; // 15 minutes
+    public int ServicesIntervalMinutes { get; set; } = 5; // 5 minutes
     public int RetentionHours { get; set; } = Constants.DefaultRetentionHours;
     public int MaxBatchSize { get; set; } = 10;
     public string BufferProvider { get; set; } = "sqlite-wal";

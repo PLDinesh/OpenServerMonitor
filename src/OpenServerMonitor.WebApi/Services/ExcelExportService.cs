@@ -374,6 +374,79 @@ public static class ExcelExportService
         return ms.ToArray();
     }
 
+    public static byte[] BuildServicesWorkbook(Agent agent, ServicesSnapshotDto snapshot)
+    {
+        using var wb = new XLWorkbook();
+
+        var wsSvc = wb.Worksheets.Add("Services");
+        WriteHeaders(wsSvc, "Name", "DisplayName", "Status", "SubState", "StartupType", "Account", "PID", "MemoryMB", "ExitCode", "Failed", "FailureReason", "Description");
+        for (var i = 0; i < snapshot.Services.Count; i++)
+        {
+            var r = i + 2;
+            var s = snapshot.Services[i];
+            wsSvc.Cell(r, 1).Value = s.Name;
+            wsSvc.Cell(r, 2).Value = s.DisplayName;
+            wsSvc.Cell(r, 3).Value = s.Status;
+            wsSvc.Cell(r, 4).Value = s.SubState;
+            wsSvc.Cell(r, 5).Value = s.StartupType;
+            wsSvc.Cell(r, 6).Value = s.Account;
+            if (s.Pid.HasValue) wsSvc.Cell(r, 7).Value = s.Pid.Value;
+            if (s.MemoryBytes.HasValue) wsSvc.Cell(r, 8).Value = Math.Round(s.MemoryBytes.Value / 1_048_576.0, 2);
+            if (s.ExitCode.HasValue) wsSvc.Cell(r, 9).Value = s.ExitCode.Value;
+            wsSvc.Cell(r, 10).Value = s.IsFailed ? "Yes" : "No";
+            wsSvc.Cell(r, 11).Value = s.FailureReason;
+            wsSvc.Cell(r, 12).Value = s.Description;
+        }
+        wsSvc.Columns(1, 10).AdjustToContents();
+        wsSvc.Column(11).Width = 55;
+        wsSvc.Column(12).Width = 45;
+
+        if (snapshot.ScheduledTasks.Count > 0)
+        {
+            var wsTasks = wb.Worksheets.Add("ScheduledTasks");
+            WriteHeaders(wsTasks, "TaskName", "Path", "State", "LastRunUtc", "NextRunUtc", "LastResult", "MissedRuns", "Author", "Actions");
+            for (var i = 0; i < snapshot.ScheduledTasks.Count; i++)
+            {
+                var r = i + 2;
+                var t = snapshot.ScheduledTasks[i];
+                wsTasks.Cell(r, 1).Value = t.Name;
+                wsTasks.Cell(r, 2).Value = t.Path;
+                wsTasks.Cell(r, 3).Value = t.State;
+                wsTasks.Cell(r, 4).Value = t.LastRunTimeUtc?.ToString("u") ?? "";
+                wsTasks.Cell(r, 5).Value = t.NextRunTimeUtc?.ToString("u") ?? "";
+                wsTasks.Cell(r, 6).Value = t.LastTaskResultText;
+                wsTasks.Cell(r, 7).Value = t.NumberOfMissedRuns;
+                wsTasks.Cell(r, 8).Value = t.Author;
+                wsTasks.Cell(r, 9).Value = t.ActionsSummary;
+            }
+            wsTasks.Columns().AdjustToContents();
+
+            var wsHist = wb.Worksheets.Add("TaskRunHistory");
+            WriteHeaders(wsHist, "TaskName", "Path", "TimestampUtc", "EventId", "Outcome", "ResultCode", "Message");
+            var hr = 2;
+            foreach (var t in snapshot.ScheduledTasks)
+            {
+                foreach (var run in t.RunHistory)
+                {
+                    wsHist.Cell(hr, 1).Value = t.Name;
+                    wsHist.Cell(hr, 2).Value = t.Path;
+                    wsHist.Cell(hr, 3).Value = run.TimestampUtc.ToString("u");
+                    wsHist.Cell(hr, 4).Value = run.EventId;
+                    wsHist.Cell(hr, 5).Value = run.Outcome;
+                    wsHist.Cell(hr, 6).Value = run.ResultCode;
+                    wsHist.Cell(hr, 7).Value = run.Message;
+                    hr++;
+                }
+            }
+            wsHist.Columns(1, 6).AdjustToContents();
+            wsHist.Column(7).Width = 70;
+        }
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
     private static void WriteHeaders(IXLWorksheet sheet, params string[] headers)
     {
         for (var i = 0; i < headers.Length; i++)

@@ -189,6 +189,26 @@ app.MapPost("/api/v1/ingest", async (
         await db.SaveChangesAsync(ct);
     }
 
+    var pendingSvcLogs = await db.AgentServiceLogRequests
+        .Where(x => x.AgentId == agentId && x.Status == "Pending")
+        .ToListAsync(ct);
+    var svcLogCommands = new List<ServiceLogCommandDto>();
+    if (pendingSvcLogs.Count > 0)
+    {
+        foreach (var r in pendingSvcLogs)
+        {
+            r.Status = "Running";
+            r.UpdatedAtUtc = now;
+            svcLogCommands.Add(new ServiceLogCommandDto
+            {
+                RequestId = r.Id,
+                ServiceName = r.ServiceName,
+                MaxLines = r.MaxLines
+            });
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     return Results.Accepted(value: new IngestResponseDto
     {
         Accepted = true,
@@ -202,7 +222,8 @@ app.MapPost("/api/v1/ingest", async (
             MinLogLevel = agent.MinLogLevel,
             LogChannels = ParseExcludedDisks(agent.LogChannelsJson)
         },
-        PendingDiskScans = scanCommands
+        PendingDiskScans = scanCommands,
+        PendingServiceLogRequests = svcLogCommands
     });
 });
 

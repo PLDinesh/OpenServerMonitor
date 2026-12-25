@@ -192,3 +192,30 @@ public sealed class AgentDiskAnalysis
     public DateTime? CompletedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public sealed class AgentServicesSnapshot
+{
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public OsPlatformType OsType { get; set; }
+    public string ServicesJson { get; set; } = "[]";
+    public string ScheduledTasksJson { get; set; } = "[]";
+    public bool TaskHistoryEnabled { get; set; } = true;
+    public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class AgentServiceLogRequest
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid AgentId { get; set; }
+    public Agent? Agent { get; set; }
+    public string ServiceName { get; set; } = string.Empty;
+    public int MaxLines { get; set; } = 100;
+    public string Status { get; set; } = "Pending";
+    public string? ErrorMessage { get; set; }
+    public string LogsJson { get; set; } = "[]";
+    public DateTime RequestedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? CompletedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}

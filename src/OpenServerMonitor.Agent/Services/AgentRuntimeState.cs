@@ -18,6 +18,9 @@ public sealed class AgentRuntimeState
     private readonly Queue<DiskScanCommandDto> _pendingDiskScans = new();
     private readonly HashSet<Guid> _seenDiskScanIds = [];
     private readonly Queue<DiskAnalysisResultDto> _completedDiskScans = new();
+    private readonly Queue<ServiceLogCommandDto> _pendingServiceLogRequests = new();
+    private readonly HashSet<Guid> _seenServiceLogRequestIds = [];
+    private readonly Queue<ServiceLogResultDto> _completedServiceLogResults = new();
 
     public AgentRuntimeState(IOptions<AgentOptions> options)
     {
@@ -119,6 +122,57 @@ public sealed class AgentRuntimeState
             var list = new List<DiskAnalysisResultDto>(_completedDiskScans.Count);
             while (_completedDiskScans.Count > 0)
                 list.Add(_completedDiskScans.Dequeue());
+            return list;
+        }
+    }
+
+    public void EnqueueServiceLogRequests(IEnumerable<ServiceLogCommandDto>? requests)
+    {
+        if (requests is null) return;
+        lock (_lock)
+        {
+            foreach (var req in requests)
+            {
+                if (req.RequestId == Guid.Empty || string.IsNullOrWhiteSpace(req.ServiceName))
+                    continue;
+                if (_seenServiceLogRequestIds.Add(req.RequestId))
+                    _pendingServiceLogRequests.Enqueue(req);
+            }
+            if (_seenServiceLogRequestIds.Count > 500)
+                _seenServiceLogRequestIds.Clear();
+        }
+    }
+
+    public bool TryDequeueServiceLogRequest(out ServiceLogCommandDto command)
+    {
+        lock (_lock)
+        {
+            if (_pendingServiceLogRequests.Count > 0)
+            {
+                command = _pendingServiceLogRequests.Dequeue();
+                return true;
+            }
+        }
+        command = null!;
+        return false;
+    }
+
+    public void EnqueueServiceLogResult(ServiceLogResultDto result)
+    {
+        lock (_lock)
+        {
+            _completedServiceLogResults.Enqueue(result);
+        }
+    }
+
+    public List<ServiceLogResultDto> DrainServiceLogResults()
+    {
+        lock (_lock)
+        {
+            if (_completedServiceLogResults.Count == 0) return [];
+            var list = new List<ServiceLogResultDto>(_completedServiceLogResults.Count);
+            while (_completedServiceLogResults.Count > 0)
+                list.Add(_completedServiceLogResults.Dequeue());
             return list;
         }
     }

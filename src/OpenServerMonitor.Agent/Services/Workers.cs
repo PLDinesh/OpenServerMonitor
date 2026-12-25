@@ -18,6 +18,7 @@ public sealed class MetricCollectionWorker(
     ISystemLogCollector systemLogCollector,
     ISystemInfoCollector systemInfoCollector,
     IDiskHealthCollector diskHealthCollector,
+    IServiceCollector serviceCollector,
     ILocalMetricBuffer buffer,
     AwsImdsMetadataProvider awsMetadataProvider,
     AgentRuntimeState runtimeState,
@@ -26,6 +27,7 @@ public sealed class MetricCollectionWorker(
 {
     private DateTime _lastInventoryUtc = DateTime.MinValue;
     private DateTime _lastDiskHealthUtc = DateTime.MinValue;
+    private DateTime _lastServicesUtc = DateTime.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -34,9 +36,10 @@ public sealed class MetricCollectionWorker(
         var awsMeta = await awsMetadataProvider.GetMetadataAsync(options.Value.EnableAwsMetadata, stoppingToken);
         var inventoryInterval = TimeSpan.FromMinutes(Math.Max(15, options.Value.InventoryIntervalMinutes));
         var diskHealthInterval = TimeSpan.FromMinutes(Math.Max(5, options.Value.DiskHealthIntervalMinutes));
+        var servicesInterval = TimeSpan.FromMinutes(Math.Max(1, options.Value.ServicesIntervalMinutes));
 
-        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s, InventoryInterval={InvMin}m, DiskHealthInterval={DhMin}m)",
-            agentId, runtimeState.CollectionIntervalSeconds, inventoryInterval.TotalMinutes, diskHealthInterval.TotalMinutes);
+        logger.LogInformation("MetricCollectionWorker started (AgentId={AgentId}, Interval={Interval}s, InventoryInterval={InvMin}m, DiskHealthInterval={DhMin}m, ServicesInterval={SvcMin}m)",
+            agentId, runtimeState.CollectionIntervalSeconds, inventoryInterval.TotalMinutes, diskHealthInterval.TotalMinutes, servicesInterval.TotalMinutes);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -60,10 +63,22 @@ public sealed class MetricCollectionWorker(
                     snapshot.PhysicalDisks = await diskHealthCollector.CollectAsync(stoppingToken);
                 }
 
+                if (DateTime.UtcNow - _lastServicesUtc >= servicesInterval)
+                {
+                    _lastServicesUtc = DateTime.UtcNow;
+                    snapshot.ServicesSnapshot = await serviceCollector.CollectAsync(stoppingToken);
+                }
+
                 var completedScans = runtimeState.DrainDiskAnalysisResults();
                 if (completedScans.Count > 0)
                 {
                     snapshot.DiskAnalysisResults = completedScans;
+                }
+
+                var completedServiceLogs = runtimeState.DrainServiceLogResults();
+                if (completedServiceLogs.Count > 0)
+                {
+                    snapshot.ServiceLogResults = completedServiceLogs;
                 }
 
                 await buffer.EnqueueAsync(snapshot, stoppingToken);
@@ -205,6 +220,7 @@ public sealed class MetricPushWorker(
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             runtimeState.ApplyConfig(ingestResp?.Config);
             runtimeState.EnqueueDiskScans(ingestResp?.PendingDiskScans);
+            runtimeState.EnqueueServiceLogRequests(ingestResp?.PendingServiceLogRequests);
         }
 
         return true;
@@ -277,6 +293,39 @@ public sealed class DiskSpaceAnalyzerWorker(
             catch (Exception ex)
             {
                 logger.LogError(ex, "Unexpected error in DiskSpaceAnalyzerWorker.");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+        }
+    }
+}
+
+public sealed class ServiceLogFetchWorker(
+    IServiceCollector serviceCollector,
+    AgentRuntimeState runtimeState,
+    ILogger<ServiceLogFetchWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        logger.LogInformation("ServiceLogFetchWorker started (on-demand read-only service logs).");
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (runtimeState.TryDequeueServiceLogRequest(out var command))
+                {
+                    logger.LogInformation("Fetching logs for service '{ServiceName}' (RequestId={RequestId})", command.ServiceName, command.RequestId);
+                    var result = await serviceCollector.FetchServiceLogsAsync(command, stoppingToken);
+                    runtimeState.EnqueueServiceLogResult(result);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Unexpected error in ServiceLogFetchWorker.");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
